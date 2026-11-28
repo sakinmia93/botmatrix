@@ -26,6 +26,14 @@ _PRE_SANDBOX_GUARD = r'''
             injected["http"] = injected["HTTP"]
         if injected.get("User") is None:
             injected["User"] = UserObject(db, bot.id, int(uid_int or 0))
+        # user.id and User.id both work (UserObject has .id + int protocols)
+        if injected.get("User") is not None:
+            injected["user"] = injected["User"]
+        elif injected.get("user") is not None and not hasattr(injected.get("user"), "id"):
+            try:
+                injected["user"] = UserObject(db, bot.id, int(injected["user"] or uid_int or 0))
+            except Exception:
+                pass
         if injected.get("bot") is None:
             injected["bot"] = bot_wrapper
         if injected.get("Bot") is None:
