@@ -1,4 +1,4 @@
-"""libs.TelegramSession — Telethon pack c0..cN.b64 (auto 6 or 8 chunks)."""
+"""libs.TelegramSession — Telethon pack c0..cN.b64 (any count)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,21 +6,17 @@ import base64
 import gzip
 import importlib.util
 import sys
+import re
 
 
 def _load():
     here = Path(__file__).resolve().parent
     err_msg = "unknown pack error"
     try:
-        chunks = []
-        for n in (8, 6):
-            paths = [here / f"c{i}.b64" for i in range(n)]
-            if all(p.is_file() for p in paths):
-                chunks = [p.read_text().strip() for p in paths]
-                break
-        if not chunks:
-            raise FileNotFoundError("no c0.b64..cN.b64 pack found")
-        b64 = "".join(chunks)
+        paths = sorted(here.glob("c*.b64"), key=lambda p: int(re.findall(r"\d+", p.stem)[0]))
+        if not paths:
+            raise FileNotFoundError("no c*.b64 pack found")
+        b64 = "".join(p.read_text().strip() for p in paths)
         raw = gzip.decompress(base64.b64decode(b64))
         full = here / "_telegram_session_full.py"
         full.write_bytes(raw)
@@ -41,7 +37,7 @@ def _load():
         def __getattr__(self, name, _msg=err_msg):
             raise RuntimeError(
                 "TelegramSession pack failed — " + _msg
-                + ". Redeploy with c0..c5 (or c0..c7) b64 chunks."
+                + ". Redeploy with c*.b64 pack chunks."
             )
 
     return _BrokenTelegramSession
