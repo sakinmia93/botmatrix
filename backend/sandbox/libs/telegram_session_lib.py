@@ -13,7 +13,6 @@ def _load():
     err_msg = "unknown pack error"
     try:
         chunks = []
-        # Prefer 8-chunk pack; fall back to 6-chunk if present
         for n in (8, 6):
             paths = [here / f"c{i}.b64" for i in range(n)]
             if all(p.is_file() for p in paths):
@@ -33,7 +32,6 @@ def _load():
         spec.loader.exec_module(mod)
         return mod.TelegramSession
     except Exception as e:
-        # Python 3.12: exception name is deleted after except — capture first
         err_msg = f"{type(e).__name__}: {e}"[:300]
 
     class _BrokenTelegramSession:
