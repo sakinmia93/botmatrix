@@ -1,20 +1,14 @@
-"""libs.TelegramSession — load complete pack only. Supports split FULL_SRC parts."""
+"""libs.TelegramSession — FINAL robust loader. Prefers FULL_SRC hard."""
 from __future__ import annotations
-
 from pathlib import Path
-import base64
-import gzip
-import importlib.util
-import sys
-import re
+import base64, gzip, importlib.util, sys, re
 
 def _decode_b64(s: str) -> bytes:
     s = "".join(ch for ch in s if ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
     while s and len(s) % 4 == 1:
         s = s[:-1]
     pad = (-len(s)) % 4
-    if pad:
-        s += "=" * pad
+    if pad: s += "=" * pad
     return base64.b64decode(s, validate=False)
 
 def _load():
@@ -23,42 +17,43 @@ def _load():
     try:
         raw = None
 
-        # 0a) Split FULL_SRC parts (telegram_session_lib_FULL_SRC_p0.py ... p5.py)
+        # === PRIORITY 1: FULL_SRC (single or split parts) ===
         parts = sorted(
-            [p for p in here.glob("telegram_session_lib_FULL_SRC_p*.py") if re.fullmatch(r"telegram_session_lib_FULL_SRC_p\d+\.py", p.name)],
-            key=lambda p: int(re.findall(r"\d+", p.stem)[0]),
+            [p for p in here.glob("telegram_session_lib_FULL_SRC_p*.py")
+             if re.fullmatch(r"telegram_session_lib_FULL_SRC_p\d+\.py", p.name)],
+            key=lambda p: int(re.findall(r"\d+", p.stem)[0])
         )
         if parts:
             idxs = [int(re.findall(r"\d+", p.stem)[0]) for p in parts]
-            if idxs == list(range(len(idxs))) and sum(p.stat().st_size for p in parts) > 50000:
+            total = sum(p.stat().st_size for p in parts)
+            if idxs == list(range(len(idxs))) and total > 3000:
                 raw = b"".join(p.read_bytes() for p in parts)
                 if b"class TelegramSession" not in raw:
                     raw = None
 
-        # 0b) Single FULL_SRC
         if raw is None:
             for name in ("telegram_session_lib_FULL_SRC.py", "_telegram_session_full.py", "telegram_session_full.py"):
                 p = here / name
-                if p.is_file() and p.stat().st_size > 20000:
-                    raw = p.read_bytes()
-                    if b"class TelegramSession" in raw:
+                if p.is_file() and p.stat().st_size > 1500:
+                    data = p.read_bytes()
+                    if b"class TelegramSession" in data:
+                        raw = data
                         break
-                    raw = None
 
-        # 1) single b64 pack
+        # === PRIORITY 2: single b64 pack ===
         if raw is None:
             one = here / "tg_session_pack.b64"
             if one.is_file() and one.stat().st_size > 30000:
                 try:
                     raw = gzip.decompress(_decode_b64(one.read_text(encoding="utf-8", errors="ignore")))
                 except Exception as e:
-                    err_msg = f"single: {e}"
+                    err_msg = f"single pack: {e}"
 
-        # 2) tg_pack only if complete
+        # === PRIORITY 3: tg_pack only if COMPLETE ===
         if raw is None:
             tpaths = sorted(
                 [p for p in here.glob("tg_pack_*.b64") if re.fullmatch(r"tg_pack_\d+\.b64", p.name)],
-                key=lambda p: int(re.findall(r"\d+", p.stem)[0]),
+                key=lambda p: int(re.findall(r"\d+", p.stem)[0])
             )
             if tpaths:
                 idxs = [int(re.findall(r"\d+", p.stem)[0]) for p in tpaths]
@@ -93,8 +88,7 @@ def _load():
         err_msg = f"{type(e).__name__}: {e}"[:280]
 
     class _BrokenTelegramSession:
-        def __init__(self, *a, **k):
-            pass
+        def __init__(self, *a, **k): pass
         def __getattr__(self, name, _msg=err_msg):
             raise RuntimeError("TelegramSession pack failed — " + _msg + ". Redeploy with complete pack or FULL_SRC.")
     return _BrokenTelegramSession
