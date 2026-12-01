@@ -1,4 +1,4 @@
-"""libs.TelegramSession — load pack (tg_session_pack / tg_pack / c*)."""
+"""libs.TelegramSession — load complete pack only."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -10,11 +10,21 @@ import re
 
 
 def _decode_b64(s: str) -> bytes:
-    s = "".join(s.split())
+    s = "".join(ch for ch in s if not ch.isspace())
+    # strip invalid trailing chars that break mod-4 (len % 4 == 1 is illegal)
+    while s and len(s) % 4 == 1:
+        s = s[:-1]
     pad = (-len(s)) % 4
     if pad:
         s += "=" * pad
     return base64.b64decode(s, validate=False)
+
+
+def _try_join(paths):
+    if not paths:
+        return None
+    b64 = "".join(p.read_text() for p in paths)
+    return gzip.decompress(_decode_b64(b64))
 
 
 def _load():
@@ -23,25 +33,31 @@ def _load():
     try:
         raw = None
         one = here / "tg_session_pack.b64"
-        if one.is_file() and one.stat().st_size > 1000:
+        if one.is_file() and one.stat().st_size > 5000:
             raw = gzip.decompress(_decode_b64(one.read_text()))
         if raw is None:
-            sp = sorted(here.glob("tg_session_pack_*.b64"), key=lambda p: int(re.findall(r"\d+", p.stem)[0]))
-            if sp:
-                raw = gzip.decompress(_decode_b64("".join(p.read_text().strip() for p in sp)))
-        if raw is None:
-            tpaths = sorted(here.glob("tg_pack_*.b64"), key=lambda p: int(re.findall(r"\d+", p.stem)[0]))
-            if tpaths:
-                raw = gzip.decompress(_decode_b64("".join(p.read_text().strip() for p in tpaths)))
-        if raw is None:
-            paths = sorted(
-                [p for p in here.glob("c*.b64") if re.fullmatch(r"c\d+\.b64", p.name)],
+            tpaths = sorted(
+                [p for p in here.glob("tg_pack_*.b64") if re.fullmatch(r"tg_pack_\d+\.b64", p.name)],
                 key=lambda p: int(re.findall(r"\d+", p.stem)[0]),
             )
-            if not paths:
-                raise FileNotFoundError("no TelegramSession pack files found")
-            b64 = "".join(p.read_text().strip() for p in paths)
-            raw = gzip.decompress(_decode_b64(b64))
+            if tpaths:
+                idxs = [int(re.findall(r"\d+", p.stem)[0]) for p in tpaths]
+                if idxs != list(range(len(idxs))):
+                    raise ValueError(f"incomplete tg_pack set: {idxs}")
+                raw = _try_join(tpaths)
+        if raw is None:
+            sp = sorted(
+                [p for p in here.glob("tg_session_pack_*.b64") if re.fullmatch(r"tg_session_pack_\d+\.b64", p.name)],
+                key=lambda p: int(re.findall(r"\d+", p.stem)[0]),
+            )
+            if sp:
+                idxs = [int(re.findall(r"\d+", p.stem)[0]) for p in sp]
+                if idxs != list(range(len(idxs))):
+                    raise ValueError(f"incomplete session_pack set: {idxs}")
+                raw = _try_join(sp)
+        if raw is None:
+            raise FileNotFoundError("no complete TelegramSession pack on server")
+
         full = here / "_telegram_session_full.py"
         full.write_bytes(raw)
         name = "backend.sandbox.libs._telegram_session_full"
@@ -51,10 +67,10 @@ def _load():
         sys.modules[name] = mod
         spec.loader.exec_module(mod)
         if not hasattr(mod, "TelegramSession"):
-            raise RuntimeError("module missing TelegramSession")
+            raise RuntimeError("pack missing TelegramSession class")
         return mod.TelegramSession
     except Exception as e:
-        err_msg = f"{type(e).__name__}: {e}"[:300]
+        err_msg = f"{type(e).__name__}: {e}"[:280]
 
     class _BrokenTelegramSession:
         def __init__(self, *a, **k):
