@@ -1,4 +1,4 @@
-"""libs.TelegramSession — load tg_session_pack.b64 or tg_pack_*.b64 or c*.b64."""
+"""libs.TelegramSession — load pack (tg_session_pack / tg_pack / c*)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -26,10 +26,13 @@ def _load():
         if one.is_file() and one.stat().st_size > 1000:
             raw = gzip.decompress(_decode_b64(one.read_text()))
         if raw is None:
+            sp = sorted(here.glob("tg_session_pack_*.b64"), key=lambda p: int(re.findall(r"\d+", p.stem)[0]))
+            if sp:
+                raw = gzip.decompress(_decode_b64("".join(p.read_text().strip() for p in sp)))
+        if raw is None:
             tpaths = sorted(here.glob("tg_pack_*.b64"), key=lambda p: int(re.findall(r"\d+", p.stem)[0]))
             if tpaths:
-                b64 = "".join(p.read_text().strip() for p in tpaths)
-                raw = gzip.decompress(_decode_b64(b64))
+                raw = gzip.decompress(_decode_b64("".join(p.read_text().strip() for p in tpaths)))
         if raw is None:
             paths = sorted(
                 [p for p in here.glob("c*.b64") if re.fullmatch(r"c\d+\.b64", p.name)],
@@ -37,9 +40,6 @@ def _load():
             )
             if not paths:
                 raise FileNotFoundError("no TelegramSession pack files found")
-            idxs = [int(re.findall(r"\d+", p.stem)[0]) for p in paths]
-            if idxs != list(range(len(idxs))):
-                raise ValueError(f"incomplete pack chunks: have {idxs}")
             b64 = "".join(p.read_text().strip() for p in paths)
             raw = gzip.decompress(_decode_b64(b64))
         full = here / "_telegram_session_full.py"
@@ -63,7 +63,7 @@ def _load():
         def __getattr__(self, name, _msg=err_msg):
             raise RuntimeError(
                 "TelegramSession pack failed — " + _msg
-                + ". Redeploy with tg_session_pack.b64 or complete pack chunks."
+                + ". Redeploy with complete pack chunks."
             )
 
     return _BrokenTelegramSession
