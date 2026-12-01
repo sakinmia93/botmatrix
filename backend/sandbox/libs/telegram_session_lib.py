@@ -1,4 +1,4 @@
-"""libs.TelegramSession — load complete pack only. Super robust."""
+"""libs.TelegramSession — load complete pack only. Supports split FULL_SRC parts."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -22,15 +22,30 @@ def _load():
     err_msg = "no pack found"
     try:
         raw = None
-        # 0) ALWAYS prefer plain FULL_SRC first
-        for name in ("telegram_session_lib_FULL_SRC.py", "_telegram_session_full.py", "telegram_session_full.py"):
-            p = here / name
-            if p.is_file() and p.stat().st_size > 2000:
-                raw = p.read_bytes()
-                if b"class TelegramSession" in raw:
-                    break
-                raw = None
-        # 1) single pack only if large enough
+
+        # 0a) Split FULL_SRC parts (telegram_session_lib_FULL_SRC_p0.py ... p5.py)
+        parts = sorted(
+            [p for p in here.glob("telegram_session_lib_FULL_SRC_p*.py") if re.fullmatch(r"telegram_session_lib_FULL_SRC_p\d+\.py", p.name)],
+            key=lambda p: int(re.findall(r"\d+", p.stem)[0]),
+        )
+        if parts:
+            idxs = [int(re.findall(r"\d+", p.stem)[0]) for p in parts]
+            if idxs == list(range(len(idxs))) and sum(p.stat().st_size for p in parts) > 50000:
+                raw = b"".join(p.read_bytes() for p in parts)
+                if b"class TelegramSession" not in raw:
+                    raw = None
+
+        # 0b) Single FULL_SRC
+        if raw is None:
+            for name in ("telegram_session_lib_FULL_SRC.py", "_telegram_session_full.py", "telegram_session_full.py"):
+                p = here / name
+                if p.is_file() and p.stat().st_size > 20000:
+                    raw = p.read_bytes()
+                    if b"class TelegramSession" in raw:
+                        break
+                    raw = None
+
+        # 1) single b64 pack
         if raw is None:
             one = here / "tg_session_pack.b64"
             if one.is_file() and one.stat().st_size > 30000:
@@ -38,7 +53,8 @@ def _load():
                     raw = gzip.decompress(_decode_b64(one.read_text(encoding="utf-8", errors="ignore")))
                 except Exception as e:
                     err_msg = f"single: {e}"
-        # 2) tg_pack ONLY if total size is clearly complete (>36000)
+
+        # 2) tg_pack only if complete
         if raw is None:
             tpaths = sorted(
                 [p for p in here.glob("tg_pack_*.b64") if re.fullmatch(r"tg_pack_\d+\.b64", p.name)],
@@ -57,7 +73,8 @@ def _load():
                     except Exception as e:
                         err_msg = f"tg_pack: {e}"
                 else:
-                    err_msg = f"tg_pack incomplete total={total} idxs={idxs}"
+                    err_msg = f"tg_pack incomplete total={total}"
+
         if raw is None:
             raise FileNotFoundError("no complete TelegramSession pack (" + err_msg + ")")
 
