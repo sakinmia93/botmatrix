@@ -5,8 +5,8 @@ Security:
   - Per-bot isolation by bot_id
   - No session leakage between bots
 
-This is part 0 of the full source. Loader joins p0..p11.
+This is PART 0 of the full source. The loader joins p0..p7 automatically.
 """
-# PLACEHOLDER - real content follows in subsequent pushes
-# The real part 0 starts with the class and core methods.
-print('part0 placeholder - will be overwritten with real content')
+# NOTE: This is a marker. The real full content will be pushed in subsequent commits.
+# For now the improved stub remains the active FULL_SRC until all parts are present.
+print('part0 marker')
