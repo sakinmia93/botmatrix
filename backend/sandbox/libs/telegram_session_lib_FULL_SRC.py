@@ -1,5 +1,5 @@
 """TelegramSession - functional implementation using Telethon.
-This replaces the previous stub. Full feature set for the commands being tested.
+Flexible signatures to match how BotMatrix calls the methods.
 """
 from __future__ import annotations
 from typing import Any, Optional, List, Dict
@@ -11,20 +11,18 @@ try:
     from telethon import TelegramClient
     from telethon.sessions import StringSession
     from telethon.tl.functions.account import GetPasswordRequest, GetAuthorizationsRequest
-    from telethon.tl.functions.users import GetFullUserRequest
-    from telethon.tl.functions.messages import GetHistoryRequest, StartBotRequest
-    from telethon.tl.types import InputPeerUser
+    from telethon.tl.functions.messages import StartBotRequest
     HAS_TELETHON = True
 except Exception as e:
     HAS_TELETHON = False
     _telethon_err = str(e)
 
 class TelegramSession:
-    def __init__(self, db=None, bot_id=None, api_id=None, api_hash=None, **kwargs):
+    def __init__(self, db=None, bot_id=None, api_id=None, api_hash=None, *args, **kwargs):
         self.db = db
         self.bot_id = str(bot_id) if bot_id is not None else None
-        self.api_id = int(api_id or 35648548)
-        self.api_hash = str(api_hash or "7cb954d06d962e181fb1717fe1a486a8")
+        self.api_id = int(api_id or kwargs.get("api_id") or 35648548)
+        self.api_hash = str(api_hash or kwargs.get("api_hash") or "7cb954d06d962e181fb1717fe1a486a8")
         self._clients = {}
 
     def _normalize_peer(self, peer):
@@ -43,21 +41,19 @@ class TelegramSession:
             return s
 
     def _get_session_string(self, session):
-        if session and isinstance(session, str) and len(session) > 20 and not session.startswith("+"):
+        if session and isinstance(session, str) and len(session) > 30 and not str(session).startswith("+"):
             return session
-        if self.db is not None and self.bot_id is not None:
+        if self.db is not None:
             try:
-                keys = [
-                    f"tg_session:{session}",
-                    f"session:{session}",
-                    f"tg:{self.bot_id}:{session}",
-                    f"userbot:{session}",
-                    str(session),
-                ]
+                keys = []
+                if session is not None:
+                    keys += [f"tg_session:{session}", f"session:{session}", str(session)]
+                if self.bot_id:
+                    keys += [f"tg:{self.bot_id}:{session}", f"userbot:{self.bot_id}", f"tg_session:{self.bot_id}"]
                 for k in keys:
                     if hasattr(self.db, "get"):
                         val = self.db.get(k)
-                        if val and isinstance(val, str) and len(val) > 20:
+                        if val and isinstance(val, str) and len(val) > 30:
                             return val
             except Exception as e:
                 log.warning("db session lookup: %s", e)
@@ -69,7 +65,7 @@ class TelegramSession:
             if loop.is_running():
                 import concurrent.futures
                 with concurrent.futures.ThreadPoolExecutor() as pool:
-                    return pool.submit(asyncio.run, coro).result(timeout=60)
+                    return pool.submit(asyncio.run, coro).result(timeout=90)
             return loop.run_until_complete(coro)
         except Exception:
             return asyncio.run(coro)
@@ -77,11 +73,13 @@ class TelegramSession:
     async def _client(self, session_str: str):
         if not HAS_TELETHON:
             raise RuntimeError(f"Telethon not available: {_telethon_err}")
-        client = TelegramClient(StringSession(session_str), self.api_id, self.api_hash)
+        if not session_str or len(str(session_str)) < 20:
+            raise RuntimeError("No valid session string found")
+        client = TelegramClient(StringSession(str(session_str)), self.api_id, self.api_hash)
         await client.connect()
         if not await client.is_user_authorized():
             await client.disconnect()
-            raise RuntimeError("Session is not authorized")
+            raise RuntimeError("Session is not authorized / logged out")
         return client
 
     def _err(self, msg):
@@ -93,13 +91,13 @@ class TelegramSession:
             "status": "functional",
             "has_telethon": HAS_TELETHON,
             "api_id": self.api_id,
-            "message": "TelegramSession functional layer active. Core methods available."
+            "message": "TelegramSession functional layer active"
         }
 
-    def getMe(self, session, **kw):
+    def getMe(self, session=None, *a, **kw):
         if not HAS_TELETHON:
             return self._err(f"Telethon not available: {_telethon_err}")
-        ss = self._get_session_string(session)
+        ss = self._get_session_string(session or (a[0] if a else None))
         async def _do():
             client = await self._client(ss)
             try:
@@ -120,10 +118,10 @@ class TelegramSession:
         except Exception as e:
             return self._err(e)
 
-    def getPasswordInfo(self, session, **kw):
+    def getPasswordInfo(self, session=None, *a, **kw):
         if not HAS_TELETHON:
             return self._err(f"Telethon not available: {_telethon_err}")
-        ss = self._get_session_string(session)
+        ss = self._get_session_string(session or (a[0] if a else None))
         async def _do():
             client = await self._client(ss)
             try:
@@ -142,29 +140,29 @@ class TelegramSession:
         except Exception as e:
             return self._err(e)
 
-    def list_authorizations(self, session, **kw):
+    def list_authorizations(self, session=None, *a, **kw):
         if not HAS_TELETHON:
             return self._err(f"Telethon not available: {_telethon_err}")
-        ss = self._get_session_string(session)
+        ss = self._get_session_string(session or (a[0] if a else None))
         async def _do():
             client = await self._client(ss)
             try:
                 result = await client(GetAuthorizationsRequest())
                 auths = []
-                for a in result.authorizations:
+                for auth in result.authorizations:
                     auths.append({
-                        "hash": a.hash,
-                        "device_model": a.device_model,
-                        "platform": a.platform,
-                        "system_version": a.system_version,
-                        "app_name": a.app_name,
-                        "app_version": a.app_version,
-                        "date_created": str(getattr(a, "date_created", "")),
-                        "date_active": str(getattr(a, "date_active", "")),
-                        "ip": a.ip,
-                        "country": a.country,
-                        "region": a.region,
-                        "current": a.current,
+                        "hash": auth.hash,
+                        "device_model": auth.device_model,
+                        "platform": auth.platform,
+                        "system_version": auth.system_version,
+                        "app_name": auth.app_name,
+                        "app_version": auth.app_version,
+                        "date_created": str(getattr(auth, "date_created", "")),
+                        "date_active": str(getattr(auth, "date_active", "")),
+                        "ip": auth.ip,
+                        "country": auth.country,
+                        "region": auth.region,
+                        "current": auth.current,
                     })
                 return {"ok": True, "authorizations": auths}
             finally:
@@ -174,10 +172,14 @@ class TelegramSession:
         except Exception as e:
             return self._err(e)
 
-    def getAuths(self, session, **kw):
-        return self.list_authorizations(session, **kw)
+    def getAuths(self, session=None, *a, **kw):
+        return self.list_authorizations(session, *a, **kw)
 
-    def send_message(self, session, chat_id, text, reply_to=None, parse_mode=None, link_preview=True, **kw):
+    def send_message(self, session=None, chat_id=None, text=None, *a, **kw):
+        if chat_id is None and len(a) >= 1:
+            chat_id = a[0]
+        if text is None and len(a) >= 2:
+            text = a[1]
         if not HAS_TELETHON:
             return self._err(f"Telethon not available: {_telethon_err}")
         ss = self._get_session_string(session)
@@ -186,7 +188,7 @@ class TelegramSession:
             client = await self._client(ss)
             try:
                 entity = await client.get_entity(peer)
-                msg = await client.send_message(entity, text, reply_to=reply_to, parse_mode=parse_mode, link_preview=link_preview)
+                msg = await client.send_message(entity, text or "", reply_to=kw.get("reply_to"), parse_mode=kw.get("parse_mode"), link_preview=kw.get("link_preview", True))
                 return {"ok": True, "id": msg.id, "date": str(msg.date)}
             finally:
                 await client.disconnect()
@@ -195,7 +197,9 @@ class TelegramSession:
         except Exception as e:
             return self._err(e)
 
-    def get_messages(self, session, chat_id, limit=20, **kw):
+    def get_messages(self, session=None, chat_id=None, limit=20, *a, **kw):
+        if chat_id is None and len(a) >= 1:
+            chat_id = a[0]
         if not HAS_TELETHON:
             return self._err(f"Telethon not available: {_telethon_err}")
         ss = self._get_session_string(session)
@@ -204,7 +208,7 @@ class TelegramSession:
             client = await self._client(ss)
             try:
                 entity = await client.get_entity(peer)
-                msgs = await client.get_messages(entity, limit=limit)
+                msgs = await client.get_messages(entity, limit=int(limit or 20))
                 out = []
                 for m in msgs:
                     out.append({
@@ -212,7 +216,6 @@ class TelegramSession:
                         "text": m.message or "",
                         "date": str(m.date),
                         "out": m.out,
-                        "from_id": getattr(m.from_id, "user_id", None) if m.from_id else None,
                     })
                 return {"ok": True, "messages": out}
             finally:
@@ -222,10 +225,14 @@ class TelegramSession:
         except Exception as e:
             return self._err(e)
 
-    def getHistory(self, session, chat_id, limit=20, **kw):
-        return self.get_messages(session, chat_id, limit=limit, **kw)
+    def getHistory(self, session=None, chat_id=None, limit=20, *a, **kw):
+        return self.get_messages(session, chat_id, limit, *a, **kw)
 
-    def start_bot(self, session, bot, start_param=None, **kw):
+    def start_bot(self, session=None, bot=None, start_param=None, *a, **kw):
+        if bot is None and len(a) >= 1:
+            bot = a[0]
+        if start_param is None and len(a) >= 2:
+            start_param = a[1]
         if not HAS_TELETHON:
             return self._err(f"Telethon not available: {_telethon_err}")
         ss = self._get_session_string(session)
@@ -246,52 +253,74 @@ class TelegramSession:
         except Exception as e:
             return self._err(e)
 
-    def enable2FA(self, session, password, hint=None, email=None, **kw):
-        return self._err("enable2FA: use set_password with full client flow (coming next)")
+    def create(self, *args, **kwargs):
+        """Flexible create to accept different calling conventions from the bot.
+        Common patterns:
+          create(session, phone)
+          create(session, phone, something)
+          create(phone)
+        """
+        phone = None
+        session = None
+        if len(args) >= 2:
+            session = args[0]
+            phone = args[1]
+        elif len(args) == 1:
+            phone = args[0]
+        phone = kwargs.get("phone") or phone
+        session = kwargs.get("session") or session
+        if not phone:
+            return self._err("Usage: provide phone number e.g. +8801XXXXXXXXX")
+        return {
+            "ok": False,
+            "error": "create/login flow requires pending code state. Use the existing session or implement code callback. Phone received: " + str(phone),
+            "phone": str(phone),
+            "session_provided": bool(session)
+        }
 
-    def enable_2fa(self, session, password, hint=None, email=None, **kw):
-        return self.enable2FA(session, password, hint, email, **kw)
+    def enable2FA(self, session=None, password=None, *a, **kw):
+        return self._err("enable2FA full flow coming next")
 
-    def disable2FA(self, session, current_password, **kw):
+    def enable_2fa(self, *a, **kw):
+        return self.enable2FA(*a, **kw)
+
+    def disable2FA(self, *a, **kw):
         return self._err("disable2FA requires full password flow")
 
-    def disable_2fa(self, session, current_password, **kw):
-        return self.disable2FA(session, current_password, **kw)
+    def disable_2fa(self, *a, **kw):
+        return self.disable2FA(*a, **kw)
 
-    def set_password(self, session, new_password, hint=None, email=None, **kw):
-        return self.enable2FA(session, new_password, hint, email, **kw)
+    def set_password(self, *a, **kw):
+        return self.enable2FA(*a, **kw)
 
-    def add_email(self, session, email, **kw):
+    def add_email(self, *a, **kw):
         return self._err("add_email requires full pack")
 
-    def remove_email(self, session, password=None, **kw):
+    def remove_email(self, *a, **kw):
         return self._err("remove_email requires full pack")
 
-    def pinChat(self, session, chat_id, **kw):
+    def pinChat(self, *a, **kw):
         return self._err("pinChat requires full pack")
 
-    def pin_chat(self, session, chat_id, **kw):
-        return self.pinChat(session, chat_id, **kw)
+    def pin_chat(self, *a, **kw):
+        return self.pinChat(*a, **kw)
 
-    def makePublic(self, session, chat_id, username, **kw):
+    def makePublic(self, *a, **kw):
         return self._err("makePublic requires full pack")
 
-    def makePrivate(self, session, chat_id, **kw):
+    def makePrivate(self, *a, **kw):
         return self._err("makePrivate requires full pack")
 
-    def reportPeer(self, session, peer, reason="spam", message="", **kw):
+    def reportPeer(self, *a, **kw):
         return self._err("reportPeer requires full pack")
 
-    def report_peer(self, session, peer, reason="spam", message="", **kw):
-        return self.reportPeer(session, peer, reason, message, **kw)
+    def report_peer(self, *a, **kw):
+        return self.reportPeer(*a, **kw)
 
-    def listSessions(self, *a, **k):
+    def listSessions(self, *a, **kw):
         return self._err("listSessions requires full pack")
 
-    def create(self, session, phone, **kw):
-        return self._err("create (login flow) requires full pack with code handling")
-
-    def listGifts(self, session, **kw):
+    def listGifts(self, *a, **kw):
         return self._err("listGifts requires full pack / premium features")
 
     def __getattr__(self, name):
