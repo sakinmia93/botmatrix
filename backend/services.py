@@ -51,8 +51,6 @@ def _apply_tbc(g: dict) -> None:
     plans = g.get("plans")
     fetch_identity = g.get("fetch_identity")
     runtime = g.get("runtime")
-    bot_dict = g.get("bot_dict")
-    own_bot = g.get("own_bot")
     _clean_commands = g.get("_clean_commands")
     _check_code = g.get("_check_code")
     _clean_env = g.get("_clean_env")
@@ -199,14 +197,37 @@ def _apply_tbc(g: dict) -> None:
 
         g["bot_dict"] = bot_dict_wrapped
 
-    # Transfers UI: show platform bot id, not Telegram numeric id
+    # Transfer accept: clone must get pure numeric botid (not bot_xxxx)
+    _orig_accept = g.get("accept_transfer")
+    if callable(_orig_accept) and hasattr(appdb, "new_id"):
+        _real_new_id = appdb.new_id
+
+        def accept_transfer_numeric(uid, tid, auto=False, _o=_orig_accept):
+            def _new_id(prefix="", n=8):
+                if str(prefix).startswith("bot"):
+                    bid = _new_numeric_botid()
+                    for _ in range(8):
+                        with appdb.read() as c:
+                            if appdb.one(c, "SELECT id FROM bots WHERE id=?", (bid,)) is None:
+                                return bid
+                        bid = _new_numeric_botid()
+                    return bid
+                return _real_new_id(prefix, n)
+
+            appdb.new_id = _new_id
+            try:
+                return _o(uid, tid, auto)
+            finally:
+                appdb.new_id = _real_new_id
+
+        g["accept_transfer"] = accept_transfer_numeric
+
     _orig_tdict = g.get("_tdict")
     if callable(_orig_tdict):
 
         def _tdict_wrapped(r, me, _o=_orig_tdict):
             d = _o(r, me)
             if isinstance(d, dict):
-                d["botNumericId"] = str(d.get("botId") or r["bot_id"] if hasattr(r, "__getitem__") else d.get("botNumericId") or "")
                 try:
                     d["botNumericId"] = str(d.get("botId") or "")
                 except Exception:
