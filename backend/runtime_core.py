@@ -1,4 +1,4 @@
-"""Bot runtime core — bootstrap + per-bot isolation + safe Telegram token."""
+"""Bot runtime core — isolation + token strip + single-owner per Telegram token."""
 from __future__ import annotations
 
 import logging
@@ -13,7 +13,6 @@ _GOOD = (
 
 
 def _real_telegram_token(token: str) -> str:
-    """Engine may store token as 'REAL#platformBotId' for uniqueness; Telegram needs REAL only."""
     t = str(token or "")
     if "#" in t:
         return t.split("#", 1)[0]
@@ -21,7 +20,6 @@ def _real_telegram_token(token: str) -> str:
 
 
 def _row_dict(row):
-    """sqlite3.Row / mapping / dict -> plain dict (Row has no .get)."""
     if row is None:
         return {}
     if isinstance(row, dict):
@@ -36,10 +34,6 @@ def _row_dict(row):
 
 
 def _patch_sync_isolation(g: dict) -> None:
-    orig = g.get("sync_bot")
-    if not callable(orig):
-        return
-
     appdb = g.get("appdb")
     security = g.get("security")
     SessionLocal = g.get("SessionLocal")
@@ -78,7 +72,6 @@ def _patch_sync_isolation(g: dict) -> None:
                 db.flush()
             acc.points = int(u.get("points") or 0)
 
-            # ONLY by public_id — never reuse another bot's engine row by token
             eb = db.query(em.Bot).filter_by(public_id=str(bot_id)).first()
             if not eb:
                 engine_token = (token + "#" + str(bot_id)) if token else f"none:{bot_id}"
@@ -187,8 +180,142 @@ def _patch_sync_isolation(g: dict) -> None:
     g["sync_bot"] = sync_bot_isolated
 
 
+def _patch_single_token_owner(g: dict) -> None:
+    """Telegram allows only one getUpdates/webhook consumer per bot token.
+
+    When starting bot B with the same token as running bot A:
+      - stop A's worker
+      - mark A stopped in app DB
+      - deleteWebhook so B can take the connection
+    The most recently started platform bot owns the token.
+    """
+    appdb = g.get("appdb")
+    security = g.get("security")
+    stop_worker = g.get("stop_worker")
+    set_running = g.get("set_running")
+    if not all([appdb, security, stop_worker, set_running]):
+        return
+
+    def _same_token_siblings(bot_id: str, real_token: str):
+        """Other platform bots using the same Telegram token (any user)."""
+        out = []
+        if not real_token:
+            return out
+        with appdb.read() as c:
+            rows = appdb.rows(
+                c,
+                "SELECT id, token, status, user_id FROM bots WHERE id!=? AND token IS NOT NULL AND token!=''",
+                (bot_id,),
+            )
+        for r in rows or []:
+            r = _row_dict(r)
+            try:
+                tok = security.decrypt(r.get("token") or "") or ""
+            except Exception:
+                tok = ""
+            tok = _real_telegram_token(tok)
+            if tok and tok == real_token:
+                out.append(r)
+        return out
+
+    def _claim_token(bot_id: str, real_token: str) -> None:
+        if not real_token:
+            return
+        # Stop every other platform bot sharing this Telegram token
+        for sib in _same_token_siblings(bot_id, real_token):
+            sid = str(sib.get("id") or "")
+            if not sid:
+                continue
+            try:
+                stop_worker(sid)
+            except Exception:
+                log.exception("stop sibling worker %s", sid)
+            try:
+                with appdb.db() as c:
+                    c.execute(
+                        "UPDATE bots SET status='stopped', uptime='', updated_at=? WHERE id=?",
+                        (appdb.now_iso(), sid),
+                    )
+            except Exception:
+                log.exception("mark sibling stopped %s", sid)
+            try:
+                sync = g.get("sync_bot")
+                if callable(sync):
+                    sync(sid)
+            except Exception:
+                pass
+            log.info("token claim: stopped sibling bot_id=%s (token moved to %s)", sid, bot_id)
+
+        # Clear webhook + any other getUpdates so this process can poll cleanly
+        try:
+            from backend import tg
+
+            tg.call(real_token, "deleteWebhook", {"drop_pending_updates": False}, timeout=10)
+        except Exception:
+            log.exception("deleteWebhook before claim")
+
+    _orig = set_running
+
+    def set_running_claim(bot_id: str, running: bool, db=None):
+        bot_id = str(bot_id)
+        if running:
+            real_token = ""
+            try:
+                with appdb.read() as c:
+                    b = appdb.one(c, "SELECT token FROM bots WHERE id=?", (bot_id,))
+                b = _row_dict(b)
+                real_token = _real_telegram_token(security.decrypt(b.get("token") or "") or "")
+            except Exception:
+                real_token = ""
+            try:
+                _claim_token(bot_id, real_token)
+            except Exception:
+                log.exception("claim_token %s", bot_id)
+        return _orig(bot_id, running, db)
+
+    g["set_running"] = set_running_claim
+
+    # resume_all: only one worker per real token (prefer latest updated working bot)
+    _orig_resume = g.get("resume_all")
+    if callable(_orig_resume):
+
+        def resume_all_dedupe():
+            with appdb.read() as c:
+                rows = appdb.rows(
+                    c,
+                    "SELECT id, token, updated_at FROM bots WHERE status='working' ORDER BY updated_at DESC",
+                )
+            seen = set()
+            for r in rows or []:
+                r = _row_dict(r)
+                bid = str(r.get("id") or "")
+                try:
+                    tok = _real_telegram_token(security.decrypt(r.get("token") or "") or "")
+                except Exception:
+                    tok = ""
+                if tok and tok in seen:
+                    # duplicate token — leave stopped
+                    try:
+                        with appdb.db() as c:
+                            c.execute(
+                                "UPDATE bots SET status='stopped', uptime='', updated_at=? WHERE id=?",
+                                (appdb.now_iso(), bid),
+                            )
+                        log.info("resume_all: skipped duplicate token bot_id=%s", bid)
+                    except Exception:
+                        pass
+                    continue
+                if tok:
+                    seen.add(tok)
+                try:
+                    g["set_running"](bid, True)
+                except Exception:
+                    log.exception("resume %s", bid)
+
+        g["resume_all"] = resume_all_dedupe
+
+
 def _patch_telegram_token_usage() -> None:
-    """Ensure any code path using engine bot.token strips the #botid uniqueness suffix."""
     try:
         from backend.sandbox import runner
 
@@ -255,6 +382,11 @@ def _bootstrap():
         _patch_sync_isolation(g)
     except Exception:
         log.exception("patch_sync_isolation")
+
+    try:
+        _patch_single_token_owner(g)
+    except Exception:
+        log.exception("patch_single_token_owner")
 
     try:
         _patch_telegram_token_usage()
