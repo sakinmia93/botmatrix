@@ -11,8 +11,10 @@ RUN npm ci || npm install
 COPY index.html vite.config.ts tsconfig.json metadata.json ./
 COPY public ./public
 COPY src ./src
+COPY scripts/restore_mybots.mjs ./scripts/restore_mybots.mjs
 ENV NODE_ENV=production
-RUN npx vite build
+# Restore original full My Bots UI before bundling (stub in git is replaced)
+RUN node scripts/restore_mybots.mjs && npx vite build
 
 FROM node:22-bookworm-slim AS production
 WORKDIR /app
