@@ -13,6 +13,7 @@ _GOOD = (
 
 
 def _real_telegram_token(token: str) -> str:
+    """Engine may store REAL#platformBotId; Telegram API needs REAL only."""
     t = str(token or "")
     if "#" in t:
         return t.split("#", 1)[0]
@@ -56,6 +57,7 @@ def _patch_sync_isolation(g: dict) -> None:
             token = security.decrypt(b.get("token") or "") or ""
         except Exception:
             token = ""
+        token = _real_telegram_token(token)
 
         own = db is None
         db = db or SessionLocal()
@@ -74,6 +76,7 @@ def _patch_sync_isolation(g: dict) -> None:
 
             eb = db.query(em.Bot).filter_by(public_id=str(bot_id)).first()
             if not eb:
+                # Unique engine token: REAL#platformId (stripped before any Telegram call)
                 engine_token = (token + "#" + str(bot_id)) if token else f"none:{bot_id}"
                 eb = em.Bot(
                     public_id=str(bot_id),
@@ -138,6 +141,19 @@ def _patch_sync_isolation(g: dict) -> None:
                     al = str(al).strip()
                     if al and al not in want_cmds:
                         want_cmds[al] = cmd
+
+            # Ensure a minimal /start so bots always respond (TBC-style online check)
+            if "/start" not in want_cmds and "start" not in want_cmds:
+                want_cmds["/start"] = {
+                    "name": "/start",
+                    "code": (
+                        "Bot.sendMessage(\n"
+                        "  \"👋 Bot is online.\\n\\n"
+                        "Add more commands in Bot Studio.\"\n"
+                        ")\n"
+                    ),
+                }
+
             try:
                 env_code_fn = g.get("_env_code")
                 if callable(env_code_fn):
@@ -181,14 +197,6 @@ def _patch_sync_isolation(g: dict) -> None:
 
 
 def _patch_single_token_owner(g: dict) -> None:
-    """Telegram allows only one getUpdates/webhook consumer per bot token.
-
-    When starting bot B with the same token as running bot A:
-      - stop A's worker
-      - mark A stopped in app DB
-      - deleteWebhook so B can take the connection
-    The most recently started platform bot owns the token.
-    """
     appdb = g.get("appdb")
     security = g.get("security")
     stop_worker = g.get("stop_worker")
@@ -197,7 +205,6 @@ def _patch_single_token_owner(g: dict) -> None:
         return
 
     def _same_token_siblings(bot_id: str, real_token: str):
-        """Other platform bots using the same Telegram token (any user)."""
         out = []
         if not real_token:
             return out
@@ -205,7 +212,7 @@ def _patch_single_token_owner(g: dict) -> None:
             rows = appdb.rows(
                 c,
                 "SELECT id, token, status, user_id FROM bots WHERE id!=? AND token IS NOT NULL AND token!=''",
-                (bot_id,),
+                (str(bot_id),),
             )
         for r in rows or []:
             r = _row_dict(r)
@@ -218,13 +225,14 @@ def _patch_single_token_owner(g: dict) -> None:
                 out.append(r)
         return out
 
-    def _claim_token(bot_id: str, real_token: str) -> None:
+    def _claim_token(bot_id: str, real_token: str, force_webhook_clear: bool = True) -> int:
+        """Stop siblings sharing this Telegram token. Returns number stopped."""
         if not real_token:
-            return
-        # Stop every other platform bot sharing this Telegram token
+            return 0
+        stopped = 0
         for sib in _same_token_siblings(bot_id, real_token):
             sid = str(sib.get("id") or "")
-            if not sid:
+            if not sid or sid == str(bot_id):
                 continue
             try:
                 stop_worker(sid)
@@ -245,20 +253,28 @@ def _patch_single_token_owner(g: dict) -> None:
             except Exception:
                 pass
             log.info("token claim: stopped sibling bot_id=%s (token moved to %s)", sid, bot_id)
+            stopped += 1
 
-        # Clear webhook + any other getUpdates so this process can poll cleanly
-        try:
-            from backend import tg
+        if force_webhook_clear and (stopped > 0):
+            try:
+                from backend import tg
 
-            tg.call(real_token, "deleteWebhook", {"drop_pending_updates": False}, timeout=10)
-        except Exception:
-            log.exception("deleteWebhook before claim")
+                tg.call(real_token, "deleteWebhook", {"drop_pending_updates": False}, timeout=10)
+            except Exception:
+                log.exception("deleteWebhook before claim")
+        return stopped
 
     _orig = set_running
 
     def set_running_claim(bot_id: str, running: bool, db=None):
         bot_id = str(bot_id)
         if running:
+            # If this bot is already polling, do NOT re-claim / restart (avoids drop loop)
+            workers = g.get("_workers") or {}
+            stopping = g.get("_stopping") or set()
+            if bot_id in workers and bot_id not in stopping:
+                return _orig(bot_id, running, db)
+
             real_token = ""
             try:
                 with appdb.read() as c:
@@ -268,14 +284,13 @@ def _patch_single_token_owner(g: dict) -> None:
             except Exception:
                 real_token = ""
             try:
-                _claim_token(bot_id, real_token)
+                _claim_token(bot_id, real_token, force_webhook_clear=True)
             except Exception:
                 log.exception("claim_token %s", bot_id)
         return _orig(bot_id, running, db)
 
     g["set_running"] = set_running_claim
 
-    # resume_all: only one worker per real token (prefer latest updated working bot)
     _orig_resume = g.get("resume_all")
     if callable(_orig_resume):
 
@@ -294,7 +309,6 @@ def _patch_single_token_owner(g: dict) -> None:
                 except Exception:
                     tok = ""
                 if tok and tok in seen:
-                    # duplicate token — leave stopped
                     try:
                         with appdb.db() as c:
                             c.execute(
@@ -315,7 +329,10 @@ def _patch_single_token_owner(g: dict) -> None:
         g["resume_all"] = resume_all_dedupe
 
 
-def _patch_telegram_token_usage() -> None:
+def _patch_telegram_token_usage(g: dict) -> None:
+    """Strip #platformId from every Telegram-facing token path."""
+
+    # 1) run_command — sandbox BotWrapper uses bot.token
     try:
         from backend.sandbox import runner
 
@@ -334,6 +351,24 @@ def _patch_telegram_token_usage() -> None:
     except Exception:
         log.exception("patch run_command token")
 
+    # 2) process_update / _run_pipeline — strip before any handler
+    try:
+        _orig_pipeline = g.get("_run_pipeline")
+        if callable(_orig_pipeline):
+
+            def _run_pipeline_strip(db, eb, bot_id, owner, update):
+                try:
+                    if eb is not None and isinstance(getattr(eb, "token", None), str) and "#" in eb.token:
+                        eb.token = _real_telegram_token(eb.token)
+                except Exception:
+                    pass
+                return _orig_pipeline(db, eb, bot_id, owner, update)
+
+            g["_run_pipeline"] = _run_pipeline_strip
+    except Exception:
+        log.exception("patch _run_pipeline token")
+
+    # 3) tg helpers
     try:
         from backend import tg as tgmod
 
@@ -358,6 +393,29 @@ def _patch_telegram_token_usage() -> None:
                 return _orig_dw(_real_telegram_token(token), *a, **kw)
 
             tgmod.drop_webhook = drop_webhook
+        if hasattr(tgmod, "get_me"):
+            _orig_gm = tgmod.get_me
+
+            def get_me(token, *a, **kw):
+                return _orig_gm(_real_telegram_token(token), *a, **kw)
+
+            tgmod.get_me = get_me
+    except Exception:
+        pass
+
+    # 4) BotWrapper constructor if importable
+    try:
+        from backend.sandbox import context_objects as co
+
+        BW = getattr(co, "BotWrapper", None)
+        if BW is not None and not getattr(BW, "_bm_token_patched", False):
+            _orig_init = BW.__init__
+
+            def __init__(self, token, *a, **kw):
+                return _orig_init(self, _real_telegram_token(token), *a, **kw)
+
+            BW.__init__ = __init__
+            BW._bm_token_patched = True
     except Exception:
         pass
 
@@ -389,7 +447,7 @@ def _bootstrap():
         log.exception("patch_single_token_owner")
 
     try:
-        _patch_telegram_token_usage()
+        _patch_telegram_token_usage(g)
     except Exception:
         log.exception("patch_telegram_token_usage")
 
