@@ -1,4 +1,4 @@
-"""Bot runtime core — bootstrap + per-bot data isolation (no token reuse)."""
+"""Bot runtime core — bootstrap + per-bot isolation + safe Telegram token."""
 from __future__ import annotations
 
 import logging
@@ -12,12 +12,15 @@ _GOOD = (
 )
 
 
-def _patch_sync_isolation(g: dict) -> None:
-    """Each platform bot_id must map to its OWN engine bot + BotData/UserData.
+def _real_telegram_token(token: str) -> str:
+    """Engine may store token as 'REAL#platformBotId' for uniqueness; Telegram needs REAL only."""
+    t = str(token or "")
+    if "#" in t:
+        return t.split("#", 1)[0]
+    return t
 
-    Stock sync_bot reuses engine rows by Telegram token, so two BotMatrix bots
-    with the same token shared one database. TBC multi-instance needs isolation.
-    """
+
+def _patch_sync_isolation(g: dict) -> None:
     orig = g.get("sync_bot")
     if not callable(orig):
         return
@@ -54,12 +57,9 @@ def _patch_sync_isolation(g: dict) -> None:
                 db.flush()
             acc.points = int(u["points"] or 0)
 
-            # ONLY match by public_id (= platform bot id). NEVER by token.
+            # ONLY by public_id — never reuse another bot's engine row by token
             eb = db.query(em.Bot).filter_by(public_id=str(bot_id)).first()
             if not eb:
-                # Engine token column is unique — suffix with bot_id so same Telegram
-                # token can exist on many isolated engine bots. Real token is stored
-                # in appdb and used when calling Telegram API via other paths.
                 engine_token = (token + "#" + str(bot_id)) if token else f"none:{bot_id}"
                 eb = em.Bot(
                     public_id=str(bot_id),
@@ -75,7 +75,6 @@ def _patch_sync_isolation(g: dict) -> None:
                         db.rollback()
                     except Exception:
                         pass
-                    # Retry: get account again after rollback
                     acc = db.query(em.Account).filter_by(email=acc_email).first()
                     if not acc:
                         acc = em.Account(email=acc_email, hashed_password="!", points=int(u["points"] or 0))
@@ -96,43 +95,43 @@ def _patch_sync_isolation(g: dict) -> None:
             eb.owner_id = acc.id
             eb.name = b["name"] or eb.name
             eb.username = (b["username"] or "").lstrip("@")
-            # Keep engine token unique; real token stays in appdb bots.token
-            if token and not (eb.token or "").startswith(token + "#"):
-                try:
-                    eb.token = token + "#" + str(bot_id)
-                except Exception:
-                    pass
+            if token:
+                want = token + "#" + str(bot_id)
+                if (eb.token or "") != want:
+                    try:
+                        eb.token = want
+                    except Exception:
+                        pass
             eb.auto_translate = bool(b.get("auto_translate"))
             eb.faster_response = bool(b.get("faster_response"))
             eb.is_running = b.get("status") == "working"
             eb.deleted_at = None
 
-            # Commands sync (same as stock)
             cmds = appdb.jload(b.get("commands_json"), [])
-            want = {}
+            want_cmds = {}
             for cmd in cmds:
                 name = str(cmd.get("name") or "").strip()
                 if not name:
                     continue
-                want[name] = cmd
+                want_cmds[name] = cmd
                 for al in cmd.get("aliases") or []:
                     al = str(al).strip()
-                    if al and al not in want:
-                        want[al] = cmd
+                    if al and al not in want_cmds:
+                        want_cmds[al] = cmd
             try:
                 env_code_fn = g.get("_env_code")
                 if callable(env_code_fn):
                     env = env_code_fn(appdb.jload(b.get("env_vars_json"), []))
                     if env:
-                        want[".env"] = {"code": env}
+                        want_cmds[".env"] = {"code": env}
             except Exception:
                 pass
 
             have = {c.trigger: c for c in db.query(em.Command).filter_by(bot_id=eb.id).all()}
             for name, c in list(have.items()):
-                if name not in want:
+                if name not in want_cmds:
                     db.delete(c)
-            for name, cmd in want.items():
+            for name, cmd in want_cmds.items():
                 code = cmd.get("code") or ""
                 row = have.get(name)
                 typ = "env" if name in ("~", ".env") else ("pre" if name == "@" else "command")
@@ -161,11 +160,60 @@ def _patch_sync_isolation(g: dict) -> None:
     g["sync_bot"] = sync_bot_isolated
 
 
+def _patch_telegram_token_usage() -> None:
+    """Ensure any code path using engine bot.token strips the #botid uniqueness suffix."""
+    try:
+        from backend.sandbox import runner
+
+        _orig_run = runner.run_command
+
+        def run_command(db, bot, account, command, update, secrets=None, options=None, **kw):
+            try:
+                tok = getattr(bot, "token", None)
+                if isinstance(tok, str) and "#" in tok:
+                    bot.token = _real_telegram_token(tok)
+            except Exception:
+                pass
+            return _orig_run(db, bot, account, command, update, secrets=secrets, options=options, **kw)
+
+        runner.run_command = run_command
+    except Exception:
+        log.exception("patch run_command token")
+
+    # Worker already gets token from appdb decrypt in set_running — safe.
+    # Also guard tg helpers if present.
+    try:
+        from backend import tg as tgmod
+
+        if hasattr(tgmod, "call"):
+            _orig_call = tgmod.call
+
+            def call(token, method, params=None, **kw):
+                return _orig_call(_real_telegram_token(token), method, params, **kw)
+
+            tgmod.call = call
+        if hasattr(tgmod, "get_updates"):
+            _orig_gu = tgmod.get_updates
+
+            def get_updates(token, *a, **kw):
+                return _orig_gu(_real_telegram_token(token), *a, **kw)
+
+            tgmod.get_updates = get_updates
+        if hasattr(tgmod, "drop_webhook"):
+            _orig_dw = tgmod.drop_webhook
+
+            def drop_webhook(token, *a, **kw):
+                return _orig_dw(_real_telegram_token(token), *a, **kw)
+
+            tgmod.drop_webhook = drop_webhook
+    except Exception:
+        pass
+
+
 def _bootstrap():
     with urllib.request.urlopen(_GOOD, timeout=45) as r:
         src = r.read().decode("utf-8")
 
-    # TBC parity: do NOT wrap scalar options into {options, value}.
     src = src.replace(
         "opts = extra\n"
         "            if opts is not None and not isinstance(opts, dict):\n"
@@ -182,6 +230,11 @@ def _bootstrap():
         _patch_sync_isolation(g)
     except Exception:
         log.exception("patch_sync_isolation")
+
+    try:
+        _patch_telegram_token_usage()
+    except Exception:
+        log.exception("patch_telegram_token_usage")
 
 
 _bootstrap()
