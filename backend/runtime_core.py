@@ -20,6 +20,21 @@ def _real_telegram_token(token: str) -> str:
     return t
 
 
+def _row_dict(row):
+    """sqlite3.Row / mapping / dict -> plain dict (Row has no .get)."""
+    if row is None:
+        return {}
+    if isinstance(row, dict):
+        return row
+    try:
+        return {k: row[k] for k in row.keys()}
+    except Exception:
+        try:
+            return dict(row)
+        except Exception:
+            return {}
+
+
 def _patch_sync_isolation(g: dict) -> None:
     orig = g.get("sync_bot")
     if not callable(orig):
@@ -37,25 +52,31 @@ def _patch_sync_isolation(g: dict) -> None:
             b = appdb.one(c, "SELECT * FROM bots WHERE id=?", (bot_id,))
             if not b:
                 return None
-            u = appdb.one(c, "SELECT id, points FROM users WHERE id=?", (b["user_id"],))
+            b = _row_dict(b)
+            u = appdb.one(c, "SELECT id, points FROM users WHERE id=?", (b.get("user_id"),))
+            u = _row_dict(u)
         if not u:
             return None
 
         try:
-            token = security.decrypt(b["token"] or "") or ""
+            token = security.decrypt(b.get("token") or "") or ""
         except Exception:
             token = ""
 
         own = db is None
         db = db or SessionLocal()
         try:
-            acc_email = f"{u['id']}@matrix.local"
+            acc_email = f"{u.get('id')}@matrix.local"
             acc = db.query(em.Account).filter_by(email=acc_email).first()
             if not acc:
-                acc = em.Account(email=acc_email, hashed_password="!", points=int(u["points"] or 0))
+                acc = em.Account(
+                    email=acc_email,
+                    hashed_password="!",
+                    points=int(u.get("points") or 0),
+                )
                 db.add(acc)
                 db.flush()
-            acc.points = int(u["points"] or 0)
+            acc.points = int(u.get("points") or 0)
 
             # ONLY by public_id — never reuse another bot's engine row by token
             eb = db.query(em.Bot).filter_by(public_id=str(bot_id)).first()
@@ -64,7 +85,7 @@ def _patch_sync_isolation(g: dict) -> None:
                 eb = em.Bot(
                     public_id=str(bot_id),
                     owner_id=acc.id,
-                    name=b["name"] or "bot",
+                    name=b.get("name") or "bot",
                     token=engine_token,
                 )
                 db.add(eb)
@@ -77,7 +98,11 @@ def _patch_sync_isolation(g: dict) -> None:
                         pass
                     acc = db.query(em.Account).filter_by(email=acc_email).first()
                     if not acc:
-                        acc = em.Account(email=acc_email, hashed_password="!", points=int(u["points"] or 0))
+                        acc = em.Account(
+                            email=acc_email,
+                            hashed_password="!",
+                            points=int(u.get("points") or 0),
+                        )
                         db.add(acc)
                         db.flush()
                     eb = db.query(em.Bot).filter_by(public_id=str(bot_id)).first()
@@ -86,15 +111,15 @@ def _patch_sync_isolation(g: dict) -> None:
                         eb = em.Bot(
                             public_id=str(bot_id),
                             owner_id=acc.id,
-                            name=b["name"] or "bot",
+                            name=b.get("name") or "bot",
                             token=engine_token,
                         )
                         db.add(eb)
                         db.flush()
 
             eb.owner_id = acc.id
-            eb.name = b["name"] or eb.name
-            eb.username = (b["username"] or "").lstrip("@")
+            eb.name = b.get("name") or eb.name
+            eb.username = (b.get("username") or "").lstrip("@")
             if token:
                 want = token + "#" + str(bot_id)
                 if (eb.token or "") != want:
@@ -109,7 +134,9 @@ def _patch_sync_isolation(g: dict) -> None:
 
             cmds = appdb.jload(b.get("commands_json"), [])
             want_cmds = {}
-            for cmd in cmds:
+            for cmd in cmds or []:
+                if not isinstance(cmd, dict):
+                    continue
                 name = str(cmd.get("name") or "").strip()
                 if not name:
                     continue
@@ -180,8 +207,6 @@ def _patch_telegram_token_usage() -> None:
     except Exception:
         log.exception("patch run_command token")
 
-    # Worker already gets token from appdb decrypt in set_running — safe.
-    # Also guard tg helpers if present.
     try:
         from backend import tg as tgmod
 
