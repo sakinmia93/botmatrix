@@ -62,6 +62,15 @@ def _apply_tbc(g: dict) -> None:
 
     def create_bot_tbc(uid: str, body: dict) -> dict:
         body = dict(body or {})
+        # Anti-abuse: max 10 bot creates per user per 10 minutes
+        try:
+            wait = security.rate_limit(f"create_bot:{uid}", 10, 600)
+            if wait:
+                raise ApiError(f"Too many bots created recently. Try again in {int(wait)}s.", 429)
+        except ApiError:
+            raise
+        except Exception:
+            pass
         token = security.clean_text(body.get("token"), 200)
         is_clone = bool(body.get("isClone"))
         cmds = _clean_commands(body.get("commands") or []) if _clean_commands else (body.get("commands") or [])
@@ -197,7 +206,6 @@ def _apply_tbc(g: dict) -> None:
 
         g["bot_dict"] = bot_dict_wrapped
 
-    # Transfer accept: clone must get pure numeric botid (not bot_xxxx)
     _orig_accept = g.get("accept_transfer")
     if callable(_orig_accept) and hasattr(appdb, "new_id"):
         _real_new_id = appdb.new_id
