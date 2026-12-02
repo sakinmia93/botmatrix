@@ -1,4 +1,4 @@
-"""Business logic bootstrap — TBC bot id + create + DB tab privacy."""
+"""Business logic bootstrap — TBC bot id + create + DB privacy + transfers."""
 from __future__ import annotations
 
 import json
@@ -11,19 +11,10 @@ _GOOD = (
 )
 
 _PLATFORM_KEY_PREFIXES = (
-    "__",
-    "secret:",
-    "_platform",
-    "_sys:",
-    "_internal:",
-    "tg_session:",
-    "session:",
-    "fernet:",
-    "webhook_secret",
-    "__webhook",
+    "__", "secret:", "_platform", "_sys:", "_internal:",
+    "tg_session:", "session:", "fernet:", "webhook_secret", "__webhook",
 )
 
-# Exact keys that must never appear in the Database tab (platform / credential material)
 _SECRET_KEYS = {
     "api_hash", "api_id", "apihash", "apiid",
     "bot_token", "bot_tokens", "token", "tokens",
@@ -44,17 +35,13 @@ def _is_platform_key(key: str) -> bool:
     for p in _PLATFORM_KEY_PREFIXES:
         if k.startswith(p) or p in k:
             return True
-    # Webhook signed URLs / internal pipeline keys
     if "new-webhook" in kl or "webhook?data=" in kl:
-        return True
-    if kl.startswith("api_") and kl in ("api_hash", "api_id"):
         return True
     return False
 
 
 def _new_numeric_botid() -> str:
-    n = secrets.randbelow(9_000_000_000) + 100_000_000
-    return str(n)
+    return str(secrets.randbelow(9_000_000_000) + 100_000_000)
 
 
 def _apply_tbc(g: dict) -> None:
@@ -138,25 +125,15 @@ def _apply_tbc(g: dict) -> None:
                     "is_pinned,photo_url,webhook_url,token,faster_response,auto_translate,mini_app_title,mini_app_url,description,commands_json,env_vars_json,"
                     "errors_json,created_at,updated_at) VALUES (?,?,?,?,?,?,0,?,?,?,'','v1.0.0',?,0,?,NULL,?,1,0,?,?,?,?,?,'[]',?,?)",
                     (
-                        bid,
-                        uid,
-                        tg_numeric or bid,
-                        tg_username,
-                        tg_name,
-                        "working" if ident else "stopped",
-                        len(cmds),
-                        cat,
-                        now,
-                        folder,
-                        tg_photo,
+                        bid, uid, tg_numeric or bid, tg_username, tg_name,
+                        "working" if ident else "stopped", len(cmds), cat, now, folder, tg_photo,
                         security.encrypt(token) if token else "",
                         security.clean_text(body.get("miniAppTitle"), 80),
                         security.clean_text(body.get("miniAppUrl"), 300),
                         security.clean_text(body.get("description"), 500),
                         json.dumps(cmds),
                         security.encrypt(json.dumps(_clean_env(body.get("envVars")) if _clean_env else [])),
-                        now,
-                        now,
+                        now, now,
                     ),
                 )
                 if token and hasattr(security, "token_fp"):
@@ -189,24 +166,13 @@ def _apply_tbc(g: dict) -> None:
             pass
 
         return {
-            "id": bid,
-            "botid": bid,
-            "botNumericId": bid,
-            "telegramBotId": tg_numeric,
-            "username": tg_username,
-            "name": tg_name,
+            "id": bid, "botid": bid, "botNumericId": bid, "telegramBotId": tg_numeric,
+            "username": tg_username, "name": tg_name,
             "status": "working" if ident else "stopped",
-            "activeUsers": 0,
-            "totalCommands": len(cmds),
-            "category": cat,
-            "folder": folder or "",
-            "isPinned": False,
-            "photoUrl": tg_photo,
-            "hasToken": bool(token),
-            "commands": [],
-            "envVars": [],
-            "errors": code_errors or [],
-            "alreadyExists": False,
+            "activeUsers": 0, "totalCommands": len(cmds), "category": cat,
+            "folder": folder or "", "isPinned": False, "photoUrl": tg_photo,
+            "hasToken": bool(token), "commands": [], "envVars": [],
+            "errors": code_errors or [], "alreadyExists": False,
         }
 
     g["create_bot"] = create_bot_tbc
@@ -224,18 +190,31 @@ def _apply_tbc(g: dict) -> None:
                 d = _o(b, with_details=with_details)
             if isinstance(d, dict):
                 bid = str(d.get("id") or (b.get("id") if isinstance(b, dict) else "") or "")
-                tg = ""
-                if isinstance(b, dict):
-                    tg = str(b.get("bot_numeric_id") or "")
+                tg = str(b.get("bot_numeric_id") or "") if isinstance(b, dict) else ""
                 d["id"] = bid
                 d["botid"] = bid
                 d["botNumericId"] = bid
-                d["telegramBotId"] = tg if tg and tg != bid else d.get("telegramBotId") or tg
+                d["telegramBotId"] = tg if tg and tg != bid else (d.get("telegramBotId") or tg)
             return d
 
         g["bot_dict"] = bot_dict_wrapped
 
-    # Database tab: strict per-bot rows + hide platform/credential keys
+    # Transfers UI: show platform bot id, not Telegram numeric id
+    _orig_tdict = g.get("_tdict")
+    if callable(_orig_tdict):
+
+        def _tdict_wrapped(r, me, _o=_orig_tdict):
+            d = _o(r, me)
+            if isinstance(d, dict):
+                d["botNumericId"] = str(d.get("botId") or r["bot_id"] if hasattr(r, "__getitem__") else d.get("botNumericId") or "")
+                try:
+                    d["botNumericId"] = str(d.get("botId") or "")
+                except Exception:
+                    pass
+            return d
+
+        g["_tdict"] = _tdict_wrapped
+
     _orig_kv = g.get("kv_data")
     if callable(_orig_kv):
 
@@ -252,14 +231,12 @@ def _apply_tbc(g: dict) -> None:
                 if _is_platform_key(key):
                     continue
                 val = str(r.get("value") or "")
-                # Strip rows that are clearly signed webhook URLs
                 if "/api/new-webhook?data=" in val:
                     continue
                 clean.append(r)
             result = dict(result)
             result["rows"] = clean
             result["total"] = len(clean)
-            # Recompute counts if present
             if "counts" in result and isinstance(result["counts"], dict):
                 scope = (q or {}).get("scope") if isinstance(q, dict) else None
                 if scope == "user":
