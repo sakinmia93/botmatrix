@@ -1,4 +1,4 @@
-"""Business logic bootstrap — TBC-exact bot id + create semantics."""
+"""Business logic bootstrap — TBC bot id + create + DB tab privacy."""
 from __future__ import annotations
 
 import json
@@ -23,6 +23,14 @@ _PLATFORM_KEY_PREFIXES = (
     "__webhook",
 )
 
+# Exact keys that must never appear in the Database tab (platform / credential material)
+_SECRET_KEYS = {
+    "api_hash", "api_id", "apihash", "apiid",
+    "bot_token", "bot_tokens", "token", "tokens",
+    "session_string", "string_session",
+    "fernet_key", "private_key", "secret_key",
+}
+
 
 def _is_platform_key(key: str) -> bool:
     k = str(key or "")
@@ -30,14 +38,21 @@ def _is_platform_key(key: str) -> bool:
         return True
     if k.startswith("__"):
         return True
+    kl = k.lower().strip()
+    if kl in _SECRET_KEYS:
+        return True
     for p in _PLATFORM_KEY_PREFIXES:
         if k.startswith(p) or p in k:
             return True
+    # Webhook signed URLs / internal pipeline keys
+    if "new-webhook" in kl or "webhook?data=" in kl:
+        return True
+    if kl.startswith("api_") and kl in ("api_hash", "api_id"):
+        return True
     return False
 
 
 def _new_numeric_botid() -> str:
-    """TBC-style pure numeric bot id, e.g. 25564232 — unique, not Telegram token id."""
     n = secrets.randbelow(9_000_000_000) + 100_000_000
     return str(n)
 
@@ -173,8 +188,6 @@ def _apply_tbc(g: dict) -> None:
         except Exception:
             pass
 
-        # UI shows botNumericId on cards — put UNIQUE platform id there.
-        # Telegram id kept as telegramBotId.
         return {
             "id": bid,
             "botid": bid,
@@ -214,7 +227,6 @@ def _apply_tbc(g: dict) -> None:
                 tg = ""
                 if isinstance(b, dict):
                     tg = str(b.get("bot_numeric_id") or "")
-                # Critical: UI card shows botNumericId — must be UNIQUE platform botid
                 d["id"] = bid
                 d["botid"] = bid
                 d["botNumericId"] = bid
@@ -223,6 +235,7 @@ def _apply_tbc(g: dict) -> None:
 
         g["bot_dict"] = bot_dict_wrapped
 
+    # Database tab: strict per-bot rows + hide platform/credential keys
     _orig_kv = g.get("kv_data")
     if callable(_orig_kv):
 
@@ -231,13 +244,28 @@ def _apply_tbc(g: dict) -> None:
             if not isinstance(result, dict):
                 return result
             rows = result.get("rows") or []
-            clean = [
-                r for r in rows
-                if isinstance(r, dict) and not _is_platform_key(r.get("key") or "")
-            ]
+            clean = []
+            for r in rows:
+                if not isinstance(r, dict):
+                    continue
+                key = r.get("key") or ""
+                if _is_platform_key(key):
+                    continue
+                val = str(r.get("value") or "")
+                # Strip rows that are clearly signed webhook URLs
+                if "/api/new-webhook?data=" in val:
+                    continue
+                clean.append(r)
             result = dict(result)
             result["rows"] = clean
             result["total"] = len(clean)
+            # Recompute counts if present
+            if "counts" in result and isinstance(result["counts"], dict):
+                scope = (q or {}).get("scope") if isinstance(q, dict) else None
+                if scope == "user":
+                    result["counts"] = {**result["counts"], "user": len(clean)}
+                else:
+                    result["counts"] = {**result["counts"], "bot": len(clean)}
             return result
 
         g["kv_data"] = kv_data
@@ -250,10 +278,11 @@ def _bootstrap():
     exec(compile(src, __file__, "exec"), g)
 
     existing = g.get("_HIDDEN") or ("__", "secret:")
+    extra = list(_PLATFORM_KEY_PREFIXES) + list(_SECRET_KEYS)
     if isinstance(existing, (tuple, list)):
-        g["_HIDDEN"] = tuple(dict.fromkeys(list(existing) + list(_PLATFORM_KEY_PREFIXES)))
+        g["_HIDDEN"] = tuple(dict.fromkeys(list(existing) + extra))
     else:
-        g["_HIDDEN"] = _PLATFORM_KEY_PREFIXES
+        g["_HIDDEN"] = tuple(extra)
 
     try:
         _apply_tbc(g)
