@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import secrets
-import time
 import urllib.request
 
 _GOOD = (
@@ -39,8 +38,7 @@ def _is_platform_key(key: str) -> bool:
 
 def _new_numeric_botid() -> str:
     """TBC-style pure numeric bot id, e.g. 25564232 — unique, not Telegram token id."""
-    # 8–10 digit number; avoid leading zero; high entropy
-    n = secrets.randbelow(9_000_000_000) + 1_000_000_00  # 9–10 digits typically
+    n = secrets.randbelow(9_000_000_000) + 100_000_000
     return str(n)
 
 
@@ -63,7 +61,6 @@ def _apply_tbc(g: dict) -> None:
         return
 
     def create_bot_tbc(uid: str, body: dict) -> dict:
-        """Unlimited bots per token. Always new pure-numeric botid. No already-added errors."""
         body = dict(body or {})
         token = security.clean_text(body.get("token"), 200)
         is_clone = bool(body.get("isClone"))
@@ -81,8 +78,6 @@ def _apply_tbc(g: dict) -> None:
                 except Exception as e:
                     raise ApiError(f"Invalid bot token: {e}", 400)
 
-        # NO uniqueness / already-added checks — unlimited creates with same token (any account).
-
         if plans and hasattr(plans, "check_bots"):
             try:
                 plans.check_bots(uid)
@@ -93,9 +88,7 @@ def _apply_tbc(g: dict) -> None:
         if left is None:
             raise ApiError(f"Adding a bot needs {BOT_COST} points. You don't have enough.", 402)
 
-        # Unique pure-numeric botid (TBC style), never Telegram token prefix
         bid = _new_numeric_botid()
-        # Ensure uniqueness against existing rows
         for _ in range(12):
             with appdb.read() as c:
                 if appdb.one(c, "SELECT id FROM bots WHERE id=?", (bid,)) is None:
@@ -164,16 +157,14 @@ def _apply_tbc(g: dict) -> None:
                 pass
             raise ApiError(f"Failed to create bot: {e}", 500)
 
-        # Webhook / runtime connect when identity known
         try:
             if runtime and hasattr(runtime, "sync_bot"):
                 runtime.sync_bot(bid)
         except Exception:
             pass
-        if ident and runtime:
+        if ident and runtime and hasattr(runtime, "set_running"):
             try:
-                if hasattr(runtime, "set_running"):
-                    runtime.set_running(bid, True)
+                runtime.set_running(bid, True)
             except Exception:
                 pass
 
@@ -182,22 +173,13 @@ def _apply_tbc(g: dict) -> None:
         except Exception:
             pass
 
-        try:
-            if bot_dict and own_bot:
-                out = bot_dict(own_bot(uid, bid), with_details=False)
-                if isinstance(out, dict):
-                    out["id"] = bid
-                    out["botid"] = bid
-                    out["botNumericId"] = tg_numeric or bid
-                    out["alreadyExists"] = False
-                return out
-        except Exception:
-            pass
-
+        # UI shows botNumericId on cards — put UNIQUE platform id there.
+        # Telegram id kept as telegramBotId.
         return {
             "id": bid,
             "botid": bid,
-            "botNumericId": tg_numeric or bid,
+            "botNumericId": bid,
+            "telegramBotId": tg_numeric,
             "username": tg_username,
             "name": tg_name,
             "status": "working" if ident else "stopped",
@@ -216,7 +198,6 @@ def _apply_tbc(g: dict) -> None:
 
     g["create_bot"] = create_bot_tbc
 
-    # bot_dict: always expose botid == id (numeric)
     _orig_bot_dict = g.get("bot_dict")
     if callable(_orig_bot_dict):
 
@@ -229,14 +210,19 @@ def _apply_tbc(g: dict) -> None:
             except TypeError:
                 d = _o(b, with_details=with_details)
             if isinstance(d, dict):
-                bid = d.get("id") or (b.get("id") if isinstance(b, dict) else None)
+                bid = str(d.get("id") or (b.get("id") if isinstance(b, dict) else "") or "")
+                tg = ""
+                if isinstance(b, dict):
+                    tg = str(b.get("bot_numeric_id") or "")
+                # Critical: UI card shows botNumericId — must be UNIQUE platform botid
                 d["id"] = bid
                 d["botid"] = bid
+                d["botNumericId"] = bid
+                d["telegramBotId"] = tg if tg and tg != bid else d.get("telegramBotId") or tg
             return d
 
         g["bot_dict"] = bot_dict_wrapped
 
-    # DB tab: only User/Bot saveData rows — never platform/server secrets
     _orig_kv = g.get("kv_data")
     if callable(_orig_kv):
 
@@ -245,14 +231,10 @@ def _apply_tbc(g: dict) -> None:
             if not isinstance(result, dict):
                 return result
             rows = result.get("rows") or []
-            clean = []
-            for r in rows:
-                if not isinstance(r, dict):
-                    continue
-                key = r.get("key") or ""
-                if _is_platform_key(key):
-                    continue
-                clean.append(r)
+            clean = [
+                r for r in rows
+                if isinstance(r, dict) and not _is_platform_key(r.get("key") or "")
+            ]
             result = dict(result)
             result["rows"] = clean
             result["total"] = len(clean)
