@@ -91,10 +91,7 @@ _code = _code.replace(
     '    return {"challenge": rec.get("challenge") or ident, "return_url": rec.get("return_url") or "", "bot_link": rec.get("bot_link") or "https://t.me/BMPReferBot", "bot_username": rec.get("bot_username") or "BMPReferBot", "already_connected": bool(rec.get("wallet_address") or rec.get("wallet")), "address": rec.get("wallet_address") or rec.get("wallet") or "", "public_key": rec.get("public_key") or "", "status": rec.get("status") or "pending", "chain": rec.get("chain") or "mainnet"}',
 )
 
-# exact line from base file
 _inj = '@route("GET", r"/api/ton-connect/(request)/([A-Za-z0-9_\\-]{10,64})/build", auth=False)'
-# After Python parses this source, _inj must equal the base line. In base the chars are backslash-hyphen.
-# In this file string: \\ -> \ so we get \-  Correct.
 
 _disc = (
     "\n@route(\"POST\", r\"/api/ton-connect/(session)/([A-Za-z0-9_\\-]{10,64})/disconnect\", auth=False)\n"
@@ -127,7 +124,6 @@ _disc = (
 if _inj in _code and "_tc_disconnect" not in _code:
     _code = _code.replace(_inj, _disc + _inj, 1)
 elif _inj not in _code:
-    # try alternate escaping
     for cand in [
         '@route("GET", r"/api/ton-connect/(request)/([A-Za-z0-9_\\-]{10,64})/build", auth=False)',
         '@route("GET", r"/api/ton-connect/(request)/([A-Za-z0-9_\-]{10,64})/build", auth=False)',
@@ -157,3 +153,69 @@ _code = _code.replace(
 
 compile(_code, "backend/server.py", "exec")
 exec(compile(_code, "backend/server.py", "exec"), globals())
+
+
+# ---------------------------------------------------------------------------
+# High-security response headers + cookie hardening (post-bootstrap)
+# ---------------------------------------------------------------------------
+def _bm_security_harden_server():
+    import os
+    import logging
+    log = logging.getLogger("server.security")
+
+    if (os.environ.get("RAILWAY_PROJECT_ID") or os.environ.get("RAILWAY_ENVIRONMENT")) and os.environ.get("RATE_LIMITS") is None:
+        os.environ["RATE_LIMITS"] = "1"
+
+    Handler = globals().get("Handler") or globals().get("APIHandler")
+    if Handler is None:
+        from http.server import BaseHTTPRequestHandler
+        for v in list(globals().values()):
+            if isinstance(v, type) and issubclass(v, BaseHTTPRequestHandler) and v is not BaseHTTPRequestHandler:
+                Handler = v
+                break
+    if Handler is None:
+        log.warning("security harden: Handler class not found")
+        return
+
+    _orig_end = getattr(Handler, "end_headers", None)
+    if not callable(_orig_end):
+        return
+
+    def end_headers(self):
+        try:
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
+            self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+            self.send_header("X-Robots-Tag", "noindex, nofollow")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self' https: data: blob:; "
+                "script-src 'self' 'unsafe-inline' https://unpkg.com https://cdn.jsdelivr.net; "
+                "style-src 'self' 'unsafe-inline' https:; "
+                "img-src 'self' https: data: blob:; "
+                "connect-src 'self' https: wss:; "
+                "frame-ancestors 'none'; "
+                "base-uri 'self'; "
+                "form-action 'self'",
+            )
+            proto = (self.headers.get("X-Forwarded-Proto") or "").lower()
+            base = (os.environ.get("BASE_URL") or "")
+            if proto == "https" or base.startswith("https://"):
+                self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+            path = getattr(self, "path", "") or ""
+            if path.startswith("/api/") or path.startswith("/v2/"):
+                self.send_header("Cache-Control", "no-store")
+        except Exception:
+            pass
+        return _orig_end(self)
+
+    Handler.end_headers = end_headers
+    log.info("security harden: response headers installed")
+
+
+try:
+    _bm_security_harden_server()
+except Exception:
+    pass
