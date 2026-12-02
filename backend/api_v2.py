@@ -1,7 +1,8 @@
-"""REST API v2 (TeleBot Studio style): /v2/... authenticated with the account API key.
+"""REST API v2 — high security auth (Bearer / JSON body only; no query api_key).
 
-Auth:   Authorization: Bearer KEY  |  ?api_key=KEY  |  JSON body {"api_key": "KEY"}
-Limits: 60 requests/min per IP, 1000 requests/hour per API key (X-RateLimit-* headers on every answer; always on)
+Auth:   Authorization: Bearer KEY  |  JSON body {"api_key": "KEY"}
+        Query ?api_key= is REJECTED (leaks via logs, Referer, browser history).
+Limits: 60 requests/min per IP, 1000 requests/hour per API key
 Errors: {"ok": false, "result": "<message>"}
 """
 import base64
@@ -26,7 +27,6 @@ def _limit(name, default):
 
 
 def _rate(key, limit, window):
-    """-> (allowed, remaining, reset_ts)"""
     now = time.time()
     with _lock:
         q = _hits[key]
@@ -39,9 +39,6 @@ def _rate(key, limit, window):
 
 
 def _find_user(raw):
-    """Account API key -> user id. The key is never stored in reversible form: only its SHA-256
-    hash is kept (backend/models.py::AccountAPIKey), so authentication is a hash lookup, not a
-    decrypt-and-compare over every stored key."""
     if not raw or len(raw) > 200:
         return None
     from backend import models as em
@@ -62,12 +59,26 @@ def _find_user(raw):
 
 def authenticate(x):
     """Returns (uid, rate_headers). Raises ApiError with the v2 messages."""
+    # Reject query-string API keys — they leak in access logs and Referer headers.
+    qkey = ((x.query.get("api_key") or [""])[0] or "").strip()
+    if qkey:
+        raise ApiError(
+            "API keys must not be passed in the URL. Use Authorization: Bearer <key> or JSON body {\"api_key\": \"...\"}.",
+            400,
+        )
+
     h = x.h.headers.get("Authorization") or ""
     raw = h[7:].strip() if h.lower().startswith("bearer ") else ""
-    raw = raw or ((x.query.get("api_key") or [""])[0]) or str((x.body or {}).get("api_key") or "")
+    if not raw:
+        raw = str((x.body or {}).get("api_key") or "").strip()
+
     ip = x.h.client_ip()
     ok, rem, reset = _rate(f"v2ip:{ip}", _limit("V2_RATE_PER_MIN", 60), 60)
-    hdr = {"X-RateLimit-Limit": str(_limit("V2_RATE_PER_MIN", 60)), "X-RateLimit-Remaining": str(rem), "X-RateLimit-Reset": str(reset)}
+    hdr = {
+        "X-RateLimit-Limit": str(_limit("V2_RATE_PER_MIN", 60)),
+        "X-RateLimit-Remaining": str(rem),
+        "X-RateLimit-Reset": str(reset),
+    }
     if not ok:
         raise ApiError("Rate limit exceeded. Try again in 60 seconds.", 429, {"_headers": hdr})
     if not raw:
@@ -76,7 +87,11 @@ def authenticate(x):
     if not uid:
         raise ApiError("Invalid API key", 401, {"_headers": hdr})
     ok2, rem2, reset2 = _rate("v2key:" + uid, _limit("V2_RATE_PER_HOUR", 1000), 3600)
-    hdr = {"X-RateLimit-Limit": str(_limit("V2_RATE_PER_HOUR", 1000)), "X-RateLimit-Remaining": str(rem2), "X-RateLimit-Reset": str(reset2)}
+    hdr = {
+        "X-RateLimit-Limit": str(_limit("V2_RATE_PER_HOUR", 1000)),
+        "X-RateLimit-Remaining": str(rem2),
+        "X-RateLimit-Reset": str(reset2),
+    }
     if not ok2:
         raise ApiError("Rate limit exceeded. Try again in 60 seconds.", 429, {"_headers": hdr})
     try:
