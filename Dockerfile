@@ -12,6 +12,7 @@ COPY scripts ./scripts
 ENV NODE_ENV=production
 RUN node scripts/restore_mybots.mjs || true
 RUN python3 scripts/patch_settings.py || true
+RUN python3 scripts/patch_bot_toggles.py || true
 RUN npx vite build
 
 FROM node:22-bookworm-slim AS production
