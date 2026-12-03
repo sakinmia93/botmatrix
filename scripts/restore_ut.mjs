@@ -2,16 +2,19 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { spawnSync } from 'child_process';
 const d = path.dirname(fileURLToPath(import.meta.url));
-let b64 = '';
-for (let i = 0; i < 20; i++) {
-  const p = path.join(d, 'ut' + i + '.b64');
+let s = '';
+for (let i = 0; i < 30; i++) {
+  const p = path.join(d, 're' + i + '.txt');
   if (!fs.existsSync(p)) break;
-  b64 += fs.readFileSync(p, 'utf8').replace(/\s+/g, '');
+  s += fs.readFileSync(p, 'utf8');
 }
-if (!b64) { console.warn('no ut parts'); process.exit(0); }
-const code = Buffer.from(b64, 'base64').toString('utf8');
-const out = path.join(d, '../src/components/BotmatrixToggleSwitch.tsx');
-fs.mkdirSync(path.dirname(out), { recursive: true });
-fs.writeFileSync(out, code);
-console.log('user toggle written', code.length, code.includes('M 41.5 3.0') ? 'FULL_BM' : 'MISSING');
+if (!s) {
+  console.warn('restore_ut: no re*.txt');
+  process.exit(0);
+}
+const embed = path.join(d, '_restore_ut_embed.mjs');
+fs.writeFileSync(embed, s);
+const r = spawnSync(process.execPath, [embed], { stdio: 'inherit', cwd: path.join(d, '..') });
+process.exit(r.status || 0);
