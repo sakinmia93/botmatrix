@@ -1,19 +1,9 @@
-import React from 'react';
+import React, { useState } from 'react';
 
-/** Exact Botmatrix power toggle from provided design — structure/CSS unchanged */
-function PowerKnobIcon({ on }: { on: boolean }) {
-  const stroke = on ? '#E4223A' : '#6B7280';
-  const fill2 = on ? '#F38F9C' : '#D1D5DB';
+function BotmatrixPowerShape({ active }: { active: boolean }) {
+  const stroke = active ? '#E4223A' : '#6B7280';
   return (
-    <svg
-      viewBox="0 0 40 40"
-      width={34}
-      height={34}
-      fill="none"
-      style={{ pointerEvents: 'none', flexShrink: 0 }}
-      aria-hidden="true"
-      xmlns="http://www.w3.org/2000/svg"
-    >
+    <svg viewBox="0 0 40 40" width={17} height={17} fill="none" aria-hidden="true">
       <path
         d="M13.5 6.8 C8.5 9.2 5 14.3 5 20.2 C5 28.4 11.7 35 20 35 C28.3 35 35 28.4 35 20.2 C35 14.3 31.5 9.2 26.5 6.8"
         stroke={stroke}
@@ -21,51 +11,52 @@ function PowerKnobIcon({ on }: { on: boolean }) {
         strokeLinecap="round"
       />
       <path d="M20 3.5 V10" stroke={stroke} strokeWidth="2.8" strokeLinecap="round" />
-      {/* BM mark scaled into the knob (same viewBox geometry as design) */}
-      <g transform="translate(10.5,11) scale(0.05278)">
-        <path
-          fill={stroke}
-          d="M41.5 3 L78 3c6.7.1 9.7.2 14.9.9 5.1.7 11.5 2.2 16.1 3.4 4.5 1.3 7.2 2.3 11.1 4.1 3.9 1.8 8.1 3.7 12.3 6.7 4.3 2.9 9.6 7.4 13.1 10.9 3.6 3.4 5.9 6.6 8.3 9.7 2.3 3.2 4.3 6.4 5.9 9.1 1.6 2.7 2.2 3.9 3.6 7.3 1.4 3.5 3.5 9.1 4.8 13.2 1.3 4.1 2.2 8.2 2.8 11.3.6 3.1.6 4.5.8 7.4.2 2.9.4 6.1.3 9.7-.1 3.7-.3 7.8-1 12.1-.7 4.2-1.6 8.7-3.2 13.5-1.5 4.8-3.9 10.9-5.9 15.1-2 4.2-4.1 7-6.1 9.9-2 2.9-3.2 4.7-5.7 7.4-2.6 2.8-5.7 6-9.8 9.2-4.1 3.2-14.8 10.1-14.8 10.1s.1.7.5 1c2.6 1.9 10.8 6.7 15.2 10.3 4.3 3.5 7.8 7.1 11.1 10.8 3.2 3.8 6 7.8 8.4 11.5 2.4 3.8 5 8.4 6 11 .8 2 .7 2.7-.1 4.7-1.8 4.8-10.7 24-10.7 24l-1 .2s-3.2-12.3-5-17c-1.7-4.7-3.4-7.7-5.7-11.3-2.2-3.6-5.4-7.4-7.8-10.2-2.4-2.8-3.3-3.9-6.6-6.5-3.3-2.6-9.5-7.1-13.5-9.4-4-2.4-6.9-3.2-10.6-4.5-3.7-1.3-7.3-2.4-11.8-3.1-4.5-.8-15.1-1.5-15.1-1.5s5.3-12.7 6.8-15.9c.7-1.4 2-2.9 2-2.9s11.3-2.5 16-4c4.6-1.5 8.4-3.3 11.9-5.1 3.5-1.8 6.2-3.5 9.2-5.7 3-2.3 5.8-4.5 8.6-7.6 2.8-3 6-7.5 8.2-10.8 2.1-3.2 3-5 4.4-8.5 1.5-3.6 3.3-8.7 4.3-12.7.9-4.1 1.2-8.2 1.5-11.8.2-3.6.1-6.8-.1-10-.2-3.2-.3-5.2-1.1-9-.9-3.8-2.6-9.6-4.2-13.8-1.7-4.2-3.2-7.6-5.7-11.4-2.5-3.8-6.2-8.4-9.4-11.6-3.1-3.2-5.8-5.2-9.4-7.6-3.7-2.4-7.8-4.8-12.4-6.6C98.3 25.5 91.8 23.9 87.4 23 83 22.1 81.5 21.9 76.5 21.8 67.5 21.6 41.4 21.8 33.5 22c-2.2.1-3.3.8-4.6 1.3-1.3.6-1.9 1-3.1 2-1.2 1-2.8 2.5-3.8 3.9-1.1 1.4-2 2.4-2.7 4.6-.7 2.2-1.4 4.7-1.5 8.7C17.6 68.1 18.4 169.3 17.7 197.4c-.2 5.5-2.2 6.4-4.4 11.4C10.5 215 3.2 230.2.7 235.2.2 236.8-.9 238.4-.9 238.4S-1.4 68.7-.9 32.5C-.8 27.2 1.5 24 2.6 21.2 3.7 18.4 4.6 17.5 5.9 15.5 7.3 13.6 8.3 11.8 11 9.6 13.7 7.5 19.4 4.1 22.3 2.5 25 .1 26.5-.1 28.8-.6 31-.1 32.6-.5 35.8-.6z"
-        />
-        <circle cx="180" cy="180" r="8" fill={fill2} />
-      </g>
+      <svg x={10.5} y={11} width={19} height={19} viewBox="0 0 360 360" fill="none">
+        <g fill={stroke}>
+          <path d="M 41.5 3.0 L 78.0 3.0 C 84.7 3.1 87.7 3.2 92.9 3.9 C 98.0 4.6 104.4 6.1 109.0 7.3 C 113.5 8.6 116.2 9.6 120.1 11.4 C 124.0 13.2 128.2 15.1 132.4 18.1 C 136.7 21.0 142.0 25.5 145.5 29.0 C 149.1 32.4 151.4 35.6 153.8 38.7 C 156.1 41.9 158.1 45.1 159.7 47.8 C 161.3 50.5 161.9 51.7 163.3 55.1 C 164.7 58.6 166.8 64.2 168.1 68.3 C 169.4 72.4 170.3 76.5 170.9 79.6 C 171.5 82.7 171.5 84.1 171.7 87.0 C 171.9 89.9 172.1 93.1 172.0 96.7 C 171.9 100.4 171.7 104.5 171.0 108.8 C 170.3 113.0 169.4 117.5 167.8 122.3 C 166.3 127.1 163.9 133.2 161.9 137.4 C 159.9 141.6 157.8 144.4 155.8 147.3 C 153.9 150.2 152.7 152.0 150.2 154.7 C 147.6 157.5 144.5 160.7 140.4 163.9 C 136.3 167.1 125.6 174.0 125.6 174.0 C 125.6 174.0 125.7 174.7 126.1 175.0 C 128.7 176.9 136.9 181.7 141.3 185.3 C 145.6 188.8 149.1 192.4 152.4 196.1 C 155.6 199.9 158.4 203.9 160.8 207.6 C 163.2 211.4 165.8 216.0 166.8 218.6 C 167.6 220.6 167.5 221.3 166.7 223.3 C 164.9 228.1 156.0 247.3 156.0 247.3 L 155.0 247.5 C 155.0 247.5 151.8 235.2 150.0 230.5 C 148.3 225.8 146.6 222.8 144.3 219.2 C 142.1 215.6 138.9 211.8 136.5 209.0 C 134.1 206.2 133.2 205.1 129.9 202.5 C 126.6 199.9 120.4 195.4 116.4 193.1 C 112.4 190.7 109.5 189.9 105.8 188.6 C 102.1 187.3 98.5 186.2 94.0 185.5 C 89.5 184.7 78.9 184.0 78.9 184.0 C 78.9 184.0 84.2 171.3 85.7 168.1 C 86.4 166.7 87.7 165.2 87.7 165.2 C 87.7 165.2 99.0 162.7 103.7 161.2 C 108.3 159.7 112.1 157.9 115.6 156.1 C 119.1 154.3 121.8 152.6 124.8 150.4 C 127.8 148.1 130.6 145.9 133.4 142.8 C 136.2 139.8 139.4 135.3 141.6 132.0 C 143.7 128.8 144.6 127.0 146.0 123.5 C 147.5 119.9 149.3 114.8 150.3 110.8 C 151.2 106.7 151.5 102.6 151.8 99.0 C 152.0 95.4 151.9 92.2 151.7 89.0 C 151.5 85.8 151.4 83.8 150.6 80.0 C 149.7 76.2 148.0 70.4 146.4 66.2 C 144.7 62.0 143.2 58.6 140.7 54.8 C 138.2 51.0 134.5 46.4 131.3 43.2 C 128.2 40.0 125.5 38.0 121.9 35.6 C 118.2 33.2 114.1 30.8 109.5 29.0 C 104.8 27.1 98.3 25.5 93.9 24.6 C 89.5 23.6 88.0 23.4 83.0 23.3 C 74.0 23.1 47.9 23.3 40.0 23.5 C 37.8 23.6 36.7 24.3 35.4 24.8 C 34.1 25.4 33.5 25.8 32.3 26.8 C 31.1 27.8 29.5 29.3 28.5 30.7 C 27.4 32.1 26.5 33.1 25.8 35.3 C 25.1 37.5 24.4 40.0 24.3 44.0 C 24.1 71.6 24.9 172.8 24.2 200.9 C 24.0 206.4 22.0 207.3 19.8 212.3 C 17.0 218.6 9.7 233.8 7.2 238.8 C 6.3 240.4 4.8 242.0 4.8 242.0 C 4.8 242.0 4.3 72.3 4.8 36.1 C 4.9 30.8 7.2 27.6 8.3 24.8 C 9.4 22.0 10.3 21.1 11.6 19.1 C 13.0 17.2 14.0 15.4 16.7 13.2 C 19.4 11.1 25.1 7.7 28.0 6.1 C 30.7 4.7 32.2 4.5 34.5 4.0 C 36.7 3.5 38.3 3.1 41.5 3.0 Z" />
+        </g>
+        <circle cx="180" cy="200" r="40" fill={active ? '#F38F9C' : '#D1D5DB'} />
+      </svg>
     </svg>
   );
 }
 
+/** User design 100% — only size scaled to old switch (h-6 / 46px) */
 export function BotmatrixToggleSwitch({
-  checked,
+  checked: checkedProp,
+  defaultChecked = true,
   onChange,
-  title,
 }: {
-  checked: boolean;
-  onChange?: (next: boolean) => void;
-  title?: string;
+  checked?: boolean;
+  defaultChecked?: boolean;
+  onChange?: (checked: boolean) => void;
 }) {
+  const [internal, setInternal] = useState(defaultChecked);
+  const checked = checkedProp !== undefined ? checkedProp : internal;
   return (
-    <>
-      <style>{`
-.bm-toggle{position:relative;width:92px;height:48px;padding:4px;border-radius:12px;border:1px solid #d1d5db;background:#e5e7eb;cursor:pointer;transition:background .25s,border-color .25s;flex-shrink:0}
-.bm-toggle.is-on{border-color:#E4223A;background:#E4223A}
-.bm-toggle-label{position:absolute;top:50%;transform:translateY(-50%);right:12px;font-family:system-ui,sans-serif;font-size:11px;font-weight:700;color:#4b5563;pointer-events:none;user-select:none}
-.bm-toggle.is-on .bm-toggle-label{right:auto;left:12px;color:#fff}
-.bm-toggle-knob{display:flex;align-items:center;justify-content:center;width:38px;height:38px;border-radius:8px;background:#fff;transition:transform .3s cubic-bezier(0.16,1,0.3,1)}
-.bm-toggle.is-on .bm-toggle-knob{transform:translateX(44px)}
-`}</style>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        title={title}
-        className={checked ? 'bm-toggle is-on' : 'bm-toggle'}
-        onClick={() => onChange?.(!checked)}
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      onClick={() => {
+        const next = !checked;
+        if (checkedProp === undefined) setInternal(next);
+        onChange?.(next);
+      }}
+      className={`relative h-6 w-[46px] rounded-md border p-0.5 transition-colors shrink-0 cursor-pointer ${
+        checked
+          ? 'border-[#E4223A] bg-[#E4223A]'
+          : 'border-neutral-300 bg-neutral-200 dark:border-slate-600 dark:bg-slate-700'
+      }`}
+    >
+      <span
+        className={`flex h-[18px] w-[18px] items-center justify-center rounded-sm bg-white transition-transform ${
+          checked ? 'translate-x-[22px]' : 'translate-x-0'
+        }`}
       >
-        <span className="bm-toggle-label">{checked ? 'ON' : 'OFF'}</span>
-        <span className="bm-toggle-knob">
-          <PowerKnobIcon on={checked} />
-        </span>
-      </button>
-    </>
+        <BotmatrixPowerShape active={checked} />
+      </span>
+    </button>
   );
 }
 
