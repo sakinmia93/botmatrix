@@ -155,9 +155,6 @@ compile(_code, "backend/server.py", "exec")
 exec(compile(_code, "backend/server.py", "exec"), globals())
 
 
-# ---------------------------------------------------------------------------
-# High-security response headers + cookie hardening (post-bootstrap)
-# ---------------------------------------------------------------------------
 def _bm_security_harden_server():
     import os
     import logging
@@ -217,5 +214,11 @@ def _bm_security_harden_server():
 
 try:
     _bm_security_harden_server()
+except Exception:
+    pass
+
+try:
+    from backend import bm_plan_hooks
+    bm_plan_hooks.install(globals())
 except Exception:
     pass
