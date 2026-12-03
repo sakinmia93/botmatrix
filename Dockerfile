@@ -1,7 +1,7 @@
 # BOT MATRIX — production image for Railway / Docker
 FROM node:22-bookworm-slim AS frontend-build
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates python3 \
   && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json* ./
 RUN npm ci || npm install
@@ -11,7 +11,7 @@ COPY src ./src
 COPY scripts ./scripts
 ENV NODE_ENV=production
 RUN node scripts/restore_mybots.mjs || true
-RUN node scripts/patch_settings_ui.mjs || true
+RUN python3 scripts/patch_settings.py || true
 RUN npx vite build
 
 FROM node:22-bookworm-slim AS production
