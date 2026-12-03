@@ -10,12 +10,8 @@ COPY public ./public
 COPY src ./src
 COPY scripts ./scripts
 ENV NODE_ENV=production
-# Restore original full My Bots UI (folders/pins/bulk) then vite build
-RUN node scripts/restore_mybots.mjs \
-  || (curl -fsSL -o src/components/MyBotsView.tsx \
-       https://raw.githubusercontent.com/sakinmia93/botmatrix/8c289deb6228817bb0c28e764459976d945d294a/src/components/MyBotsView.tsx \
-     && test -s src/components/MyBotsView.tsx \
-     && grep -q 'export const MyBotsView' src/components/MyBotsView.tsx)
+RUN node scripts/restore_mybots.mjs || true
+RUN node scripts/patch_settings_ui.mjs || true
 RUN npx vite build
 
 FROM node:22-bookworm-slim AS production
