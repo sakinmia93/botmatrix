@@ -1,0 +1,52 @@
+#!/usr/bin/env node
+/** Patch SettingsView: Gmail layout + plan resetsOn */
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const file = path.join(__dirname, '../src/components/SettingsView.tsx');
+if (!fs.existsSync(file)) {
+  console.warn('patch_settings_ui: SettingsView.tsx missing');
+  process.exit(0);
+}
+let t = fs.readFileSync(file, 'utf8');
+let changes = 0;
+
+const gmailLabel = 'User Email (Gmail)';
+const gmailIdx = t.indexOf(gmailLabel);
+if (gmailIdx === -1) {
+  console.warn('patch_settings_ui: Gmail label not found');
+} else {
+  const gmailSlice = t.slice(gmailIdx, gmailIdx + 1500);
+  const already =
+    gmailSlice.includes("title={showEmail ? 'Hide email' : 'Show email'}") &&
+    gmailSlice.includes('p-3 rounded-2xl bg-slate-100 hover:bg-slate-200');
+  if (already) {
+    console.log('patch_settings_ui: gmail already patched');
+  } else {
+    const after = t.slice(gmailIdx);
+    const divStartRel = after.indexOf('<div className="p-3.5 rounded-2xl');
+    if (divStartRel === -1) {
+      console.warn('patch_settings_ui: gmail box div not found');
+    } else {
+      const absStart = gmailIdx + divStartRel;
+      const verifiedEnd = t.indexOf('Verified', absStart);
+      if (verifiedEnd === -1) {
+        console.warn('patch_settings_ui: could not locate Verified badge');
+      } else {
+        const afterVerified = t.slice(verifiedEnd);
+        const spanClose = afterVerified.indexOf('</span>');
+        const boxClose = afterVerified.indexOf('</div>', spanClose);
+        if (spanClose === -1 || boxClose === -1) {
+          console.warn('patch_settings_ui: could not locate gmail box end');
+        } else {
+        const absEnd = verifiedEnd + boxClose + 6;
+        const parts = [];
+        parts.push('<div className="flex items-center gap-1.5 sm:gap-2 w-full min-w-0 max-w-full">');
+        parts.push('                    <div className="flex-1 min-w-0 p-3 rounded-2xl bg-slate-100/90 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/60 flex items-center gap-2 overflow-hidden">');
+        parts.push('                      <span className="font-mono text-xs font-semibold truncate select-all text-slate-900 dark:text-slate-100 min-w-0 flex-1">');
+        parts.push('                        {showEmail');
+        parts.push("                          ? (settings.email || '')");
+        parts.push('                          : (() => {');
+        parts.push("                              const [a, d] = String(settings.email || '').split('@');");
