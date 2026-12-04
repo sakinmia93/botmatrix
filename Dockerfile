@@ -15,6 +15,7 @@ RUN node scripts/restore_knobs.mjs || true
 RUN python3 scripts/patch_settings.py || true
 RUN python3 scripts/patch_settings_toggles.py || true
 RUN python3 scripts/patch_bot_toggles.py || true
+RUN python3 scripts/patch_theme_transition.py || true
 RUN npx vite build
 
 FROM node:22-bookworm-slim AS production
