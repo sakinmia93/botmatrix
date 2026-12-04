@@ -23,18 +23,35 @@ if (alreadyGood()) {
 }
 
 try {
-  const parts = [];
-  for (let i = 0; i < 4; i++) {
-    const p = path.join(__dirname, 'mybots.p' + i + '.b64');
-    if (!fs.existsSync(p)) throw new Error('missing ' + p);
-    parts.push(fs.readFileSync(p, 'utf8').trim());
+  // Try multiple chunk naming schemes (legacy + current)
+  const candidates = [
+    ['mybots.p0.b64', 'mybots.p1.b64', 'mybots.p2.b64', 'mybots.p3.b64'],
+    ['MyBotsView.part0.b64', 'MyBotsView.part1.b64', 'MyBotsView.part2.b64'],
+  ];
+  let restored = false;
+  for (const names of candidates) {
+    const paths = names.map((n) => path.join(__dirname, n));
+    if (!paths.every((p) => fs.existsSync(p))) continue;
+    const parts = paths.map((p) => fs.readFileSync(p, 'utf8').trim()).filter(Boolean);
+    if (!parts.length) continue;
+    let src;
+    try {
+      src = zlib.gunzipSync(Buffer.from(parts.join(''), 'base64')).toString('utf8');
+    } catch {
+      src = Buffer.from(parts.join(''), 'base64').toString('utf8');
+    }
+    if (src && src.includes('export const MyBotsView')) {
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.writeFileSync(out, src);
+      console.log('restore_mybots: OK', src.length);
+      restored = true;
+      break;
+    }
   }
-  const src = zlib.gunzipSync(Buffer.from(parts.join(''), 'base64')).toString('utf8');
-  if (!src.includes('export const MyBotsView')) throw new Error('bad payload');
-  fs.mkdirSync(path.dirname(out), { recursive: true });
-  fs.writeFileSync(out, src);
-  console.log('restore_mybots: OK', src.length);
+  if (!restored) {
+    console.warn('restore_mybots: no chunks found, keeping existing MyBotsView');
+  }
 } catch (e) {
   console.warn('restore_mybots: skipped', e && e.message ? e.message : e);
-  process.exit(0);
 }
+process.exit(0);

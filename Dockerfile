@@ -10,6 +10,7 @@ COPY public ./public
 COPY src ./src
 COPY scripts ./scripts
 ENV NODE_ENV=production
+# All restore/patch steps are optional — never fail the image build
 RUN node scripts/restore_mybots.mjs || true
 RUN node scripts/restore_knobs.mjs || true
 RUN python3 scripts/patch_settings.py || true
