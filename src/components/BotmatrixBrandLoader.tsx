@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 
 type Size = 'sm' | 'md' | 'lg' | 'xl';
 
@@ -11,8 +11,8 @@ const SIZE_MAP: Record<Size, number> = {
 
 /**
  * BOTMATRIX brand animated loader.
- * Use when skeleton is not suitable (editor long load, skeleton ended but data still empty).
- * Animation lives inside /botmatrix-loader.svg (exact design from brand kit).
+ * Background is transparent — adapts to the page (light/dark).
+ * Logo mark uses brand red on a clear plate so it sits on any surface.
  */
 export function BotmatrixBrandLoader({
   size = 'md',
@@ -27,6 +27,22 @@ export function BotmatrixBrandLoader({
 }) {
   const w = SIZE_MAP[size] ?? 120;
   const h = Math.round(w * (560 / 640));
+  const [dark, setDark] = useState(false);
+
+  useEffect(() => {
+    const read = () =>
+      setDark(
+        typeof document !== 'undefined' &&
+          document.documentElement.classList.contains('dark')
+      );
+    read();
+    const obs = new MutationObserver(read);
+    obs.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class'],
+    });
+    return () => obs.disconnect();
+  }, []);
 
   const mark = (
     <img
@@ -36,20 +52,27 @@ export function BotmatrixBrandLoader({
       alt=""
       className="bm-brand-loader-svg select-none"
       draggable={false}
+      style={{ background: 'transparent' }}
     />
   );
 
   if (fullscreen) {
     return (
       <div
-        className={`fixed inset-0 z-[9998] flex flex-col items-center justify-center gap-4 bg-white/80 dark:bg-[#0e1621]/90 backdrop-blur-sm ${className}`}
+        className={`fixed inset-0 z-[9998] flex flex-col items-center justify-center gap-4 backdrop-blur-sm ${
+          dark ? 'bg-[#0e1621]/85' : 'bg-white/85'
+        } ${className}`}
         role="status"
         aria-live="polite"
         aria-label={label}
       >
         {mark}
         {label ? (
-          <p className="text-sm font-semibold tracking-wide text-slate-600 dark:text-slate-300">
+          <p
+            className={`text-sm font-semibold tracking-wide ${
+              dark ? 'text-slate-300' : 'text-slate-600'
+            }`}
+          >
             {label}
           </p>
         ) : null}
@@ -59,14 +82,18 @@ export function BotmatrixBrandLoader({
 
   return (
     <div
-      className={`flex flex-col items-center justify-center gap-3 py-10 ${className}`}
+      className={`flex flex-col items-center justify-center gap-3 py-10 bg-transparent ${className}`}
       role="status"
       aria-live="polite"
       aria-label={label}
     >
       {mark}
       {label ? (
-        <p className="text-xs font-semibold tracking-wide text-slate-500 dark:text-slate-400">
+        <p
+          className={`text-xs font-semibold tracking-wide ${
+            dark ? 'text-slate-400' : 'text-slate-500'
+          }`}
+        >
           {label}
         </p>
       ) : null}
@@ -74,15 +101,11 @@ export function BotmatrixBrandLoader({
   );
 }
 
-/** Small white spinner for action buttons */
+/** Small spinner for action buttons — color follows parent text/bg */
 export function BmButtonSpinner({ className = '' }: { className?: string }) {
   return <span className={`bm-spin inline-block shrink-0 ${className}`} aria-hidden="true" />;
 }
 
-/**
- * Button that shows spinner + loadingText while async task runs.
- * For Save / Connect / Deploy / Create / OTP / Billing.
- */
 export function BmLoadingButton({
   children,
   loadingText = 'Please wait…',
