@@ -1,4 +1,4 @@
-"""BOT MATRIX API server — local-first bootstrap."""
+"""BOT MATRIX API server — local-first bootstrap (no remote required)."""
 from __future__ import annotations
 import base64
 import gzip
@@ -12,32 +12,40 @@ def _load_core() -> str:
     base = Path(__file__).resolve().parent
     for name in ("server_full.py", "server_core.py"):
         p = base / name
-        if p.exists() and p.stat().st_size > 10000:
-            log.info("loading server core from %s", p.name)
+        if p.exists() and p.stat().st_size > 5000:
+            log.info("loading server core from %s (%s bytes)", p.name, p.stat().st_size)
             return p.read_text(encoding="utf-8")
-    parts = []
-    for i in range(8):
-        p = base / f"server_core.p{i}.b64"
-        if not p.exists():
-            parts = []
-            break
-        parts.append(p.read_text().strip())
-    if parts:
-        log.info("loading server core from gzip chunks")
-        return gzip.decompress(base64.b64decode("".join(parts))).decode("utf-8")
-    try:
-        import urllib.request
-        url = (
-            "https://raw.githubusercontent.com/sakinmia93/botmatrix/"
-            "4442ba765517b8911163ba17494c3c08113480af/backend/server.py"
-        )
-        return urllib.request.urlopen(url, timeout=45).read().decode("utf-8")
-    except Exception as e:
-        log.error("server core load failed: %s", e)
-        raise RuntimeError("server core unavailable: %s" % e) from e
+    # gzip chunk patterns
+    for prefix in ("server_core.p", "s", "server_full.p"):
+        parts = []
+        ok = True
+        for i in range(32):
+            p = base / f"{prefix}{i}.b64"
+            if not p.exists():
+                if i == 0:
+                    ok = False
+                break
+            parts.append(p.read_text().strip())
+        if ok and parts:
+            try:
+                raw = base64.b64decode("".join(parts))
+                try:
+                    text = gzip.decompress(raw).decode("utf-8")
+                except Exception:
+                    text = raw.decode("utf-8")
+                if len(text) > 5000:
+                    log.info("loading server core from %s*.b64 chunks", prefix)
+                    return text
+            except Exception as e:
+                log.warning("chunk decode failed %s: %s", prefix, e)
+    raise RuntimeError(
+        "server core unavailable: place backend/server_full.py in the image "
+        "(no remote fetch; private repo raw URLs return 404)"
+    )
 
 _code = _load_core()
 
+# Session expiry key compatibility
 _code = _code.replace(
     "    if kind == \"session\" and rec[\"expires\"] < time.time():\n        raise ApiError(\"This session has expired.\", 410)",
     "    exp = rec.get(\"expires\") if rec.get(\"expires\") is not None else rec.get(\"exp\")\n"
@@ -58,7 +66,7 @@ _code = _code.replace(
     "        return row, None",
 )
 
-exec(compile(_code, "backend/server.py", "exec"), globals())
+exec(compile(_code, "backend/server_full.py", "exec"), globals())
 
 try:
     from backend import bm_plan_hooks
