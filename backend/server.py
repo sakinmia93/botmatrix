@@ -3,7 +3,6 @@ from __future__ import annotations
 import base64
 import gzip
 import logging
-import os
 from pathlib import Path
 
 log = logging.getLogger("server")
@@ -13,20 +12,30 @@ def _load_core() -> str:
     for name in ("server_full.py", "server_core.py"):
         p = base / name
         if p.exists() and p.stat().st_size > 5000:
-            log.info("loading server core from %s (%s bytes)", p.name, p.stat().st_size)
+            log.info("loading server core from %s", p.name)
             return p.read_text(encoding="utf-8")
-    # gzip chunk patterns
-    for prefix in ("server_core.p", "s", "server_full.p"):
+    pieces = []
+    for i in range(32):
+        p = base / f"server_core_e{i}.b64"
+        if not p.exists():
+            break
+        pieces.append("".join(p.read_text().split()))
+    if pieces:
+        try:
+            text = gzip.decompress(base64.b64decode("".join(pieces))).decode("utf-8")
+            if len(text) > 5000:
+                log.info("loading server core from e*.b64 (%s chars)", len(text))
+                return text
+        except Exception as e:
+            log.warning("e* decode: %s", e)
+    for prefix in ("server_core.p", "s"):
         parts = []
-        ok = True
         for i in range(32):
             p = base / f"{prefix}{i}.b64"
             if not p.exists():
-                if i == 0:
-                    ok = False
                 break
-            parts.append(p.read_text().strip())
-        if ok and parts:
+            parts.append("".join(p.read_text().split()))
+        if parts:
             try:
                 raw = base64.b64decode("".join(parts))
                 try:
@@ -34,18 +43,13 @@ def _load_core() -> str:
                 except Exception:
                     text = raw.decode("utf-8")
                 if len(text) > 5000:
-                    log.info("loading server core from %s*.b64 chunks", prefix)
+                    log.info("loading server core from %s* chunks", prefix)
                     return text
             except Exception as e:
-                log.warning("chunk decode failed %s: %s", prefix, e)
-    raise RuntimeError(
-        "server core unavailable: place backend/server_full.py in the image "
-        "(no remote fetch; private repo raw URLs return 404)"
-    )
+                log.warning("chunks: %s", e)
+    raise RuntimeError("server core unavailable: missing local packs")
 
 _code = _load_core()
-
-# Session expiry key compatibility
 _code = _code.replace(
     "    if kind == \"session\" and rec[\"expires\"] < time.time():\n        raise ApiError(\"This session has expired.\", 410)",
     "    exp = rec.get(\"expires\") if rec.get(\"expires\") is not None else rec.get(\"exp\")\n"
@@ -65,9 +69,7 @@ _code = _code.replace(
     "    except Exception:\n"
     "        return row, None",
 )
-
 exec(compile(_code, "backend/server_full.py", "exec"), globals())
-
 try:
     from backend import bm_plan_hooks
     bm_plan_hooks.install(globals())
