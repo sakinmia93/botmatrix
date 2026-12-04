@@ -1,6 +1,6 @@
-"""BOT MATRIX API — stays up; loads full core from sf*.b64 when complete."""
+"""BOT MATRIX — load full server from sf*.b64 gzip packs then exec."""
 from __future__ import annotations
-import base64, gzip, logging, os, sys, traceback, json
+import base64, gzip, logging, os, json, traceback
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("server")
 
-def _try_full():
+def _try_full() -> bool:
     base = Path(__file__).resolve().parent
     for name in ("server_full.py", "server_core.py"):
         p = base / name
@@ -22,15 +22,15 @@ def _try_full():
         if not p.exists():
             break
         parts.append("".join(p.read_text().split()))
-    if len(parts) >= 5:
+    if len(parts) >= 3:
         try:
             code = gzip.decompress(base64.b64decode("".join(parts))).decode("utf-8")
-            if len(code) > 20000:
+            if len(code) > 20000 and "def main" in code:
                 log.info("loading sf* packs (%s chars)", len(code))
                 exec(compile(code, str(base / "server_full.py"), "exec"), globals())
                 return True
         except Exception as e:
-            log.warning("sf* decode: %s", e)
+            log.warning("sf* decode failed: %s", e)
     return False
 
 if not _try_full():
