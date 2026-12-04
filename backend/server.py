@@ -1,12 +1,17 @@
 """BOT MATRIX API entry — expand packs then run full core; health fallback if incomplete."""
 from __future__ import annotations
-import base64, gzip, logging, os, json, traceback
+import base64, gzip, logging, os, json, traceback, urllib.request
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("server")
+
+# Public repo fallback for full core (repo is public)
+_FULL_SERVER_URLS = [
+    "https://raw.githubusercontent.com/sakinmia93/botmatrix/62f8c22a8a2b1e5fef8ff45bf8e3e524c68b11c2/backend/server.py",
+]
 
 def _b64fix(s: str) -> bytes:
     s = "".join(s.split())
@@ -31,6 +36,23 @@ def _expand_file(b64_path: Path, dest: Path, min_size: int = 3000) -> bool:
         log.warning("expand %s failed: %s", dest.name, e)
         return False
 
+def _download_full_server(base: Path) -> bool:
+    dest = base / "server_full.py"
+    if dest.exists() and dest.stat().st_size > 20000:
+        return True
+    for url in _FULL_SERVER_URLS:
+        try:
+            log.info("downloading full server from %s", url)
+            with urllib.request.urlopen(url, timeout=60) as r:
+                data = r.read()
+            if len(data) > 20000 and b"BOT MATRIX" in data[:200]:
+                dest.write_bytes(data)
+                log.info("downloaded server_full.py (%s bytes)", len(data))
+                return True
+        except Exception as e:
+            log.warning("download full server failed: %s", e)
+    return False
+
 def _expand_all(base: Path) -> None:
     pack = base / "mod_pack"
     pairs = [
@@ -43,30 +65,33 @@ def _expand_all(base: Path) -> None:
     ]
     for src, dst, mn in pairs:
         _expand_file(src, dst, mn)
+    try:
+        from backend import expand_modules  # noqa
+    except Exception as e:
+        log.warning("expand_modules: %s", e)
     sp = base / "sf_pack"
-    if sp.is_dir() and not ((base / "server_full.py").exists() and (base / "server_full.py").stat().st_size > 20000):
+    dest_sf = base / "server_full.py"
+    if sp.is_dir() and not (dest_sf.exists() and dest_sf.stat().st_size > 20000):
         parts = []
         for i in range(64):
             p = sp / f"c{i:02d}.b64"
             if not p.exists():
                 break
             parts.append("".join(p.read_text().split()))
-        if len(parts) >= 10:
+        if len(parts) >= 5:
             try:
                 raw = gzip.decompress(_b64fix("".join(parts)))
                 if len(raw) > 20000:
-                    (base / "server_full.py").write_bytes(raw)
+                    dest_sf.write_bytes(raw)
                     log.info("rebuilt server_full.py from sf_pack (%s bytes)", len(raw))
             except Exception as e:
                 log.warning("sf_pack rebuild failed: %s", e)
+    if not (dest_sf.exists() and dest_sf.stat().st_size > 20000):
+        _download_full_server(base)
 
 def _try_full() -> bool:
     base = Path(__file__).resolve().parent
     _expand_all(base)
-    try:
-        from backend import expand_modules  # noqa
-    except Exception:
-        pass
     try:
         from backend import bm_fixes  # noqa
         log.info("bm_fixes loaded")
@@ -75,7 +100,7 @@ def _try_full() -> bool:
     for name in ("server_full.py", "server_core.py"):
         p = base / name
         if p.exists() and p.stat().st_size > 20000:
-            log.info("loading %s", p.name)
+            log.info("loading %s (%s bytes)", p.name, p.stat().st_size)
             exec(compile(p.read_text(encoding="utf-8"), str(p), "exec"), globals())
             return True
     return False
