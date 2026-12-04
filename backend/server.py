@@ -91,12 +91,6 @@ _code = _code.replace(
     '    return {"challenge": rec.get("challenge") or ident, "return_url": rec.get("return_url") or "", "bot_link": rec.get("bot_link") or "https://t.me/BMPReferBot", "bot_username": rec.get("bot_username") or "BMPReferBot", "already_connected": bool(rec.get("wallet_address") or rec.get("wallet")), "address": rec.get("wallet_address") or rec.get("wallet") or "", "public_key": rec.get("public_key") or "", "status": rec.get("status") or "pending", "chain": rec.get("chain") or "mainnet"}',
 )
 
-# Always fill plan.resetsOn in settings_get source
-_code = _code.replace(
-    '"resetsOn": ""',
-    '"resetsOn": (lambda _u: (getattr(__import__("backend.plans", fromlist=["next_reset_label"]), "next_reset_label", lambda u: "")(_u) or __import__("datetime").date.today().replace(day=1).__class__.fromisoformat((__import__("datetime").date.today().replace(day=1) + __import__("datetime").timedelta(days=32)).replace(day=1).isoformat()) and (__import__("datetime").date.today().replace(day=1) + __import__("datetime").timedelta(days=32)).replace(day=1).isoformat()))(x.uid)',
-)
-
 _inj = '@route("GET", r"/api/ton-connect/(request)/([A-Za-z0-9_\\-]{10,64})/build", auth=False)'
 
 _disc = (
