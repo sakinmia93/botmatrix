@@ -1,0 +1,90 @@
+"""BOT MATRIX API server (stdlib HTTP). Run: python -m backend.server"""
+from __future__ import annotations
+
+import base64
+import json
+import time
+import urllib.parse
+import logging
+import os
+import re
+import sys
+import threading
+import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+
+import backend.config  # noqa: F401  (loads .env first)
+from backend import appdb, security, tg
+from backend.errors import ApiError
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logging.getLogger("apscheduler").setLevel(logging.WARNING)
+log = logging.getLogger("server")
+
+MAX_BODY = 2_000_000
+COOKIE = "bm_session"
+
+def _check_origin(handler) -> None:
+    origin = (handler.headers.get("Origin") or "").strip()
+    if not origin:
+        return
+    host = (handler.headers.get("Host") or "").split(":")[0].lower()
+    base = (os.environ.get("BASE_URL") or "").strip()
+    allowed = set()
+    if host:
+        allowed.add(host)
+    if base:
+        try:
+            from urllib.parse import urlparse
+            h = urlparse(base).hostname
+            if h:
+                allowed.add(h.lower())
+        except Exception:
+            pass
+    try:
+        from urllib.parse import urlparse
+        oh = urlparse(origin).hostname
+        if oh and oh.lower() in allowed:
+            return
+        if oh and oh.lower() in ("localhost", "127.0.0.1") and host in ("localhost", "127.0.0.1"):
+            return
+    except Exception:
+        pass
+    raise ApiError("Cross-origin request blocked.", 403)
+
+ROUTES = []  # (method, regex, fn, auth)
+
+
+def route(method, pattern, auth=True):
+    rx = re.compile("^" + pattern + "$")
+
+    def deco(fn):
+        ROUTES.append((method, rx, fn, auth))
+        return fn
+    return deco
+
+
+class Ctx:
+    def __init__(self, h, body, query, params, user, sess):
+        self.h, self.body, self.query, self.params, self.user, self.sess = h, body, query, params, user, sess
+        self.uid = user["id"] if user else None
+
+    def p(self, i=0):
+        return self.params[i]
+
+
+def user_public(u, with_points=True) -> dict:
+    d = {"id": u["id"], "email": u["email"], "name": u["name"], "plan": u["plan"] or "Matrix Free",
+         "avatar": u["avatar"] or f"/api/avatar/{u['id']}.svg",
+         "telegramConnected": bool(u["telegram_connected"]), "telegramUsername": (u["telegram_username"] or "") if u["telegram_connected"] else ""}
+    if with_points:
+        d["points"] = int(u["points"] or 0)
+        try:
+            from backend import plans as _pl
+            d["isAdmin"] = (u["email"] or "").lower() in _pl.admins()
+        except Exception:
+            d["isAdmin"] = False
+    return d
+
+# PLACEHOLDER_TRUNCATED_PART0_NEEDS_FULL
