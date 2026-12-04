@@ -222,3 +222,9 @@ try:
     bm_plan_hooks.install(globals())
 except Exception:
     pass
+
+try:
+    from backend.support_plan_fix import install as _bm_sp_install
+    _bm_sp_install(globals())
+except Exception:
+    pass
