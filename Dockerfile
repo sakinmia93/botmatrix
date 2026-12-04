@@ -19,6 +19,7 @@ RUN python3 scripts/patch_theme_transition.py || true
 RUN python3 scripts/patch_night_mode.py || true
 RUN python3 scripts/patch_telegram_theme.py || true
 RUN python3 scripts/patch_loaders.py || true
+RUN python3 scripts/patch_support_replace_plan.py || true
 RUN npx vite build
 
 FROM node:22-bookworm-slim AS production
