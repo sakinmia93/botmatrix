@@ -11,6 +11,13 @@ TARGETS = {
     "runtime_core.py": "m_runtime_core_",
 }
 
+def _b64fix(s: str) -> bytes:
+    s = "".join(s.split())
+    pad = (-len(s)) % 4
+    if pad:
+        s += "=" * pad
+    return base64.b64decode(s)
+
 def expand_all() -> None:
     base = Path(__file__).resolve().parent
     pack = base / "mod_pack"
@@ -20,6 +27,16 @@ def expand_all() -> None:
         dest = base / fname
         if dest.exists() and dest.stat().st_size > 5000:
             continue
+        single = pack / fname.replace(".py", ".b64")
+        try:
+            if single.exists():
+                code = gzip.decompress(_b64fix(single.read_text())).decode("utf-8")
+                if len(code) > 3000:
+                    dest.write_text(code, encoding="utf-8")
+                    log.info("expanded %s from single (%s chars)", fname, len(code))
+                    continue
+        except Exception as e:
+            log.warning("expand single %s failed: %s", fname, e)
         parts = []
         for i in range(64):
             p = pack / f"{prefix}{i}.b64"
@@ -29,7 +46,7 @@ def expand_all() -> None:
         if not parts:
             continue
         try:
-            code = gzip.decompress(base64.b64decode("".join(parts))).decode("utf-8")
+            code = gzip.decompress(_b64fix("".join(parts))).decode("utf-8")
             if len(code) > 3000:
                 dest.write_text(code, encoding="utf-8")
                 log.info("expanded %s (%s chars)", fname, len(code))
