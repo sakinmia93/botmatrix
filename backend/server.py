@@ -32,27 +32,30 @@ def _rebuild_sf_from_pack(base: Path) -> bool:
 
 def _try_full() -> bool:
     base = Path(__file__).resolve().parent
-    # apply runtime fixes first
+    # expand full appdb/plans/runtime modules from mod_pack if stubs
+    try:
+        from backend import expand_modules  # noqa: F401
+        log.info("expand_modules ran")
+    except Exception as e:
+        log.warning("expand_modules: %s", e)
+    # apply runtime fixes
     try:
         from backend import bm_fixes  # noqa: F401
         log.info("bm_fixes loaded")
     except Exception as e:
         log.warning("bm_fixes: %s", e)
-    # prefer already-expanded full module
     for name in ("server_full.py", "server_core.py"):
         p = base / name
         if p.exists() and p.stat().st_size > 20000:
             log.info("loading %s", p.name)
             exec(compile(p.read_text(encoding="utf-8"), str(p), "exec"), globals())
             return True
-    # rebuild from sf_pack chunks
     if _rebuild_sf_from_pack(base):
         p = base / "server_full.py"
         if p.exists() and p.stat().st_size > 20000:
             log.info("loading rebuilt server_full.py")
             exec(compile(p.read_text(encoding="utf-8"), str(p), "exec"), globals())
             return True
-    # legacy sf0.b64.. style
     parts = []
     for i in range(64):
         p = base / f"sf{i}.b64"
