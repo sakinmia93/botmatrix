@@ -1,42 +1,44 @@
 #!/usr/bin/env python3
-"""Fix Replace All prop + regex; Settings plan resetsOn display fallback."""
+"""Frontend: plan resetsOn + replace-all."""
 from pathlib import Path
-import re
-
 ROOT = Path(__file__).resolve().parents[1]
 
-modal = ROOT / "src" / "components" / "ReplaceAllDiffModal.tsx"
-if modal.exists():
-    t = modal.read_text()
-    if "onConfirmReplaceAll" not in t:
-        t = t.replace(
-            "onConfirm: (selectedCommandIds: string[]) => void;",
-            "onConfirm?: (selectedCommandIds: string[]) => void;\n  onConfirmReplaceAll?: (selectedCommandIds: string[]) => void;",
+sv = ROOT / "src" / "components" / "SettingsView.tsx"
+if sv.exists():
+    t = sv.read_text()
+    t2 = t
+    if "{settings.plan.resetsOn}" in t2 and "settings.plan.resetsOn &&" not in t2:
+        t2 = t2.replace(
+            "{settings.plan.resetsOn}",
+            "{(settings.plan.resetsOn && settings.plan.resetsOn !== '-' && settings.plan.resetsOn !== '\u2026' && settings.plan.resetsOn !== '...') ? settings.plan.resetsOn : (() => { const d = new Date(); const n = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1)); return n.toISOString().slice(0, 10); })()}",
         )
-        t = t.replace(
-            "  onConfirm,\n  searchQuery,",
-            "  onConfirm,\n  onConfirmReplaceAll,\n  searchQuery,",
+    if "getSettings().then" not in t2 and "getPoints().then" in t2:
+        t2 = t2.replace(
+            """apiService.getPoints().then((p) => {
+      setSettings((prev) => ({ ...prev, plan: { ...prev.plan, name: p.plan || prev.plan.name, remainingPoints: p.planPoints ?? p.points, extraPoints: p.extraPoints ?? 0 } }));
+    }).catch(() => {});""",
+            """apiService.getPoints().then((p: any) => {
+      setSettings((prev) => ({ ...prev, plan: { ...prev.plan, name: p.plan || prev.plan.name, remainingPoints: p.planPoints ?? p.points, extraPoints: p.extraPoints ?? 0, resetsOn: p.resetsOn || prev.plan.resetsOn } }));
+    }).catch(() => {});
+    apiService.getSettings().then((st: any) => {
+      if (st?.plan) setSettings((prev) => ({ ...prev, plan: { ...prev.plan, ...st.plan } }));
+    }).catch(() => {});""",
         )
-        if "onConfirm(selectedIds)" in t:
-            t = t.replace(
-                "onConfirm(selectedIds)",
-                "(onConfirm || onConfirmReplaceAll)?.(selectedIds)",
-            )
-        modal.write_text(t)
-        print("modal prop alias")
+    if t2 != t:
+        sv.write_text(t2)
+        print("SettingsView plan date fixed")
     else:
-        print("modal already")
+        print("SettingsView already ok or pattern mismatch")
 
 studio = ROOT / "src" / "components" / "BotStudioView.tsx"
 if studio.exists():
     st = studio.read_text()
-    if "onConfirmReplaceAll={handleApplyReplaceAll}" in st and "onConfirm={handleApplyReplaceAll}" not in st:
+    if "onConfirm={handleApplyReplaceAll}" not in st and "onConfirmReplaceAll={handleApplyReplaceAll}" in st:
         st = st.replace(
             "onConfirmReplaceAll={handleApplyReplaceAll}",
             "onConfirm={handleApplyReplaceAll}\n        onConfirmReplaceAll={handleApplyReplaceAll}",
         )
-        print("studio onConfirm wired")
-
+        print("studio onConfirm")
     if "re.test(line)" in st:
         st = st.replace(
             """            const re = new RegExp(globalCodeSearch, matchCase ? 'g' : 'gi');
@@ -55,32 +57,20 @@ if studio.exists():
               newLine = line.replace(new RegExp(globalCodeSearch, flags), replaceSearchText);
             }""",
         )
-        print("studio regex fix")
+        print("studio regex")
     studio.write_text(st)
 
-sv = ROOT / "src" / "components" / "SettingsView.tsx"
-if sv.exists():
-    t = sv.read_text()
-    if "getSettings().then((st" not in t and "getPoints().then" in t:
+modal = ROOT / "src" / "components" / "ReplaceAllDiffModal.tsx"
+if modal.exists():
+    t = modal.read_text()
+    if "onConfirmReplaceAll" not in t:
         t = t.replace(
-            """apiService.getPoints().then((p) => {
-      setSettings((prev) => ({ ...prev, plan: { ...prev.plan, name: p.plan || prev.plan.name, remainingPoints: p.planPoints ?? p.points, extraPoints: p.extraPoints ?? 0 } }));
-    }).catch(() => {});""",
-            """apiService.getPoints().then((p) => {
-      setSettings((prev) => ({ ...prev, plan: { ...prev.plan, name: p.plan || prev.plan.name, remainingPoints: p.planPoints ?? p.points, extraPoints: p.extraPoints ?? 0 } }));
-    }).catch(() => {});
-    apiService.getSettings().then((st: any) => {
-      if (st?.plan) setSettings((prev) => ({ ...prev, plan: { ...prev.plan, ...st.plan } }));
-    }).catch(() => {});""",
+            "onConfirm: (selectedCommandIds: string[]) => void;",
+            "onConfirm?: (selectedCommandIds: string[]) => void;\n  onConfirmReplaceAll?: (selectedCommandIds: string[]) => void;",
         )
-        print("settings points+resets")
-
-    if "settings.plan.resetsOn ||" not in t and "{settings.plan.resetsOn}" in t:
-        t = t.replace(
-            "{settings.plan.resetsOn}",
-            "{settings.plan.resetsOn || (() => { const d = new Date(); const n = new Date(d.getFullYear(), d.getMonth() + 1, 1); return n.toISOString().slice(0, 10); })()}",
-        )
-        print("settings resetsOn display fallback")
-    sv.write_text(t)
+        t = t.replace("  onConfirm,\n  searchQuery,", "  onConfirm,\n  onConfirmReplaceAll,\n  searchQuery,")
+        t = t.replace("onConfirm(selectedIds)", "(onConfirm || onConfirmReplaceAll)?.(selectedIds)")
+        modal.write_text(t)
+        print("modal alias")
 
 print("patch_support_replace_plan done")
