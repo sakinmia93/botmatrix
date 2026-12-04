@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Install user BotmatrixNightModeSwitch + circular reveal wiring."""
+"""Install user BotmatrixNightModeSwitch from hex zlib parts + wire UI."""
 from pathlib import Path
-import re, base64, zlib
+import re, zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 d = Path(__file__).resolve().parent
-b64 = ""
-for i in range(20):
-    p = d / f"nz{i}.b64"
+hx = ""
+for i in range(40):
+    p = d / f"nh{i}.hex"
     if not p.exists():
         break
-    b64 += p.read_text().strip()
-if not b64:
-    print("no nz parts"); raise SystemExit(0)
-tsx = zlib.decompress(base64.b64decode(b64)).decode()
+    hx += p.read_text().strip()
+if not hx:
+    print("no nh hex parts"); raise SystemExit(0)
+tsx = zlib.decompress(bytes.fromhex(hx)).decode()
 out = ROOT / "src" / "components" / "BotmatrixNightModeSwitch.tsx"
 out.write_text(tsx)
 print("wrote", out, len(tsx))
@@ -42,8 +42,6 @@ html.bm-vt-active *::after {
 """
         css_path.write_text(css)
         print("css patched")
-    else:
-        print("css ok")
 
 app_path = ROOT / "src" / "App.tsx"
 if app_path.exists():
@@ -67,7 +65,7 @@ if app_path.exists():
 def wire(rel, marker, replacement):
     path = ROOT / rel
     if not path.exists():
-        print("missing", rel); return
+        return
     t = path.read_text()
     if "BotmatrixNightModeSwitch" not in t:
         if "from 'lucide-react'" in t:
@@ -75,23 +73,23 @@ def wire(rel, marker, replacement):
         else:
             t = "import { BotmatrixNightModeSwitch } from './BotmatrixNightModeSwitch';\n" + t
     if marker not in t:
-        print("marker missing", rel, marker); path.write_text(t); return
+        path.write_text(t); return
     i = t.find(marker)
     starts = [t.rfind("<motion.button", 0, i), t.rfind("<button", 0, i)]
     start = max(starts)
     if start < 0:
-        print("no btn", rel); path.write_text(t); return
+        path.write_text(t); return
     end_m = t.find("</motion.button>", i)
     end_b = t.find("</button>", i)
     candidates = []
     if end_m >= 0: candidates.append((end_m, len("</motion.button>")))
     if end_b >= 0: candidates.append((end_b, len("</button>")))
     if not candidates:
-        print("no end", rel); path.write_text(t); return
+        path.write_text(t); return
     end, elen = min(candidates, key=lambda x: x[0])
     end = end + elen
     if "BotmatrixNightModeSwitch" in t[start:end]:
-        print("already wired", rel); path.write_text(t); return
+        path.write_text(t); return
     t = t[:start] + replacement + t[end:]
     path.write_text(t)
     print("wired", rel)
@@ -111,5 +109,4 @@ wire("src/components/AuthModal.tsx", 'id="auth-theme-toggle-btn"',
           isNight={isDarkMode}
           onToggle={(next) => onToggleTheme(next as any)}
         />""")
-
 print("night mode patch complete")
