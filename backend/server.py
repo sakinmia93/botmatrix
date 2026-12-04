@@ -1,4 +1,4 @@
-"""BOT MATRIX — load full server from sf_pack/c*.b64 gzip packs then exec."""
+"""BOT MATRIX API entry — expand packs then run full core; health fallback if incomplete."""
 from __future__ import annotations
 import base64, gzip, logging, os, json, traceback
 from pathlib import Path
@@ -8,39 +8,67 @@ from urllib.parse import urlparse
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("server")
 
-def _rebuild_sf_from_pack(base: Path) -> bool:
-    pack = base / "sf_pack"
-    if not pack.is_dir():
+def _b64fix(s: str) -> bytes:
+    s = "".join(s.split())
+    pad = (-len(s)) % 4
+    if pad:
+        s += "=" * pad
+    return base64.b64decode(s)
+
+def _expand_file(b64_path: Path, dest: Path, min_size: int = 3000) -> bool:
+    if not b64_path.exists():
         return False
-    parts = []
-    for i in range(64):
-        p = pack / f"c{i:02d}.b64"
-        if not p.exists():
-            break
-        parts.append("".join(p.read_text().split()))
-    if len(parts) < 10:
-        return False
+    if dest.exists() and dest.stat().st_size > min_size:
+        return True
     try:
-        code = gzip.decompress(base64.b64decode("".join(parts))).decode("utf-8")
-        if len(code) > 20000 and ("def main" in code or "BOT MATRIX" in code):
-            (base / "server_full.py").write_text(code, encoding="utf-8")
-            log.info("rebuilt server_full.py from sf_pack (%s chars, %s parts)", len(code), len(parts))
-            return True
+        raw = gzip.decompress(_b64fix(b64_path.read_text()))
+        if len(raw) < min_size:
+            return False
+        dest.write_bytes(raw)
+        log.info("expanded %s (%s bytes)", dest.name, len(raw))
+        return True
     except Exception as e:
-        log.warning("sf_pack rebuild failed: %s", e)
-    return False
+        log.warning("expand %s failed: %s", dest.name, e)
+        return False
+
+def _expand_all(base: Path) -> None:
+    pack = base / "mod_pack"
+    pairs = [
+        (pack / "appdb.b64", base / "appdb.py", 5000),
+        (pack / "plans.b64", base / "plans.py", 3000),
+        (pack / "runtime.b64", base / "runtime.py", 5000),
+        (pack / "runtime_core.b64", base / "runtime_core.py", 5000),
+        (pack / "sf_full.b64", base / "server_full.py", 20000),
+        (base / "sf_full.b64", base / "server_full.py", 20000),
+    ]
+    for src, dst, mn in pairs:
+        _expand_file(src, dst, mn)
+    sp = base / "sf_pack"
+    if sp.is_dir() and not ((base / "server_full.py").exists() and (base / "server_full.py").stat().st_size > 20000):
+        parts = []
+        for i in range(64):
+            p = sp / f"c{i:02d}.b64"
+            if not p.exists():
+                break
+            parts.append("".join(p.read_text().split()))
+        if len(parts) >= 10:
+            try:
+                raw = gzip.decompress(_b64fix("".join(parts)))
+                if len(raw) > 20000:
+                    (base / "server_full.py").write_bytes(raw)
+                    log.info("rebuilt server_full.py from sf_pack (%s bytes)", len(raw))
+            except Exception as e:
+                log.warning("sf_pack rebuild failed: %s", e)
 
 def _try_full() -> bool:
     base = Path(__file__).resolve().parent
-    # expand full appdb/plans/runtime modules from mod_pack if stubs
+    _expand_all(base)
     try:
-        from backend import expand_modules  # noqa: F401
-        log.info("expand_modules ran")
-    except Exception as e:
-        log.warning("expand_modules: %s", e)
-    # apply runtime fixes
+        from backend import expand_modules  # noqa
+    except Exception:
+        pass
     try:
-        from backend import bm_fixes  # noqa: F401
+        from backend import bm_fixes  # noqa
         log.info("bm_fixes loaded")
     except Exception as e:
         log.warning("bm_fixes: %s", e)
@@ -50,27 +78,6 @@ def _try_full() -> bool:
             log.info("loading %s", p.name)
             exec(compile(p.read_text(encoding="utf-8"), str(p), "exec"), globals())
             return True
-    if _rebuild_sf_from_pack(base):
-        p = base / "server_full.py"
-        if p.exists() and p.stat().st_size > 20000:
-            log.info("loading rebuilt server_full.py")
-            exec(compile(p.read_text(encoding="utf-8"), str(p), "exec"), globals())
-            return True
-    parts = []
-    for i in range(64):
-        p = base / f"sf{i}.b64"
-        if not p.exists():
-            break
-        parts.append("".join(p.read_text().split()))
-    if len(parts) >= 3:
-        try:
-            code = gzip.decompress(base64.b64decode("".join(parts))).decode("utf-8")
-            if len(code) > 20000:
-                log.info("loading sf* packs (%s chars)", len(code))
-                exec(compile(code, str(base / "server_full.py"), "exec"), globals())
-                return True
-        except Exception as e:
-            log.warning("sf* decode failed: %s", e)
     return False
 
 if not _try_full():
