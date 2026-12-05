@@ -63,7 +63,6 @@ def _patch_plans() -> None:
 
 
 def _clear_engine_bot_data(db, engine_bot_id: int) -> None:
-    """Wipe BotData + UserData for one engine bot so a new public_id starts clean."""
     try:
         from backend import models as em
         n1 = db.query(em.BotData).filter_by(bot_id=engine_bot_id).delete(synchronize_session=False)
@@ -178,7 +177,6 @@ def _patch_bot_data() -> None:
 
 
 def _patch_kv_merge() -> None:
-    """Do NOT merge foreign bots' data. SQLAlchemy is source of truth per engine bot."""
     try:
         from backend import services
         _orig = services.kv_data
@@ -199,9 +197,7 @@ def _patch_kv_merge() -> None:
                 clean = []
                 for r in rows:
                     k = str(r.get("key") or "")
-                    if k.startswith("__"):
-                        continue
-                    if k.startswith("none:"):
+                    if k.startswith("__") or k.startswith("none:"):
                         continue
                     clean.append(r)
                 if len(clean) != len(rows):
@@ -210,13 +206,8 @@ def _patch_kv_merge() -> None:
                     if result.get("scope") == "bot":
                         counts["bot"] = max(0, int(counts.get("bot") or 0) - (len(rows) - len(clean)))
                     lim = 25
-                    result = {
-                        **result,
-                        "rows": clean,
-                        "total": max(0, total),
-                        "counts": counts,
-                        "totalPages": max(1, (max(0, total) + lim - 1) // lim),
-                    }
+                    result = {**result, "rows": clean, "total": max(0, total), "counts": counts,
+                              "totalPages": max(1, (max(0, total) + lim - 1) // lim)}
             except Exception as e:
                 log.debug("kv filter: %s", e)
             return result
@@ -228,7 +219,6 @@ def _patch_kv_merge() -> None:
 
 
 def _patch_sync_bot() -> None:
-    """Token unique fix + per-public_id data isolation (clear data when public_id changes)."""
     def _wrap(mod_name: str) -> None:
         try:
             import importlib
@@ -262,10 +252,8 @@ def _patch_sync_bot() -> None:
                         db.add(acc)
                         db.flush()
                     acc.points = int(u["points"] or 0)
-
                     eb = db.query(em.Bot).filter_by(public_id=bot_id).first()
                     by_tok = db.query(em.Bot).filter_by(token=token).first() if token else None
-
                     if by_tok and (not eb or by_tok.id != eb.id):
                         old_pub = str(by_tok.public_id or "")
                         if old_pub and old_pub != str(bot_id):
@@ -285,14 +273,9 @@ def _patch_sync_bot() -> None:
                                 eb = None
                         by_tok.public_id = bot_id
                         eb = by_tok
-
                     if not eb:
-                        eb = em.Bot(
-                            public_id=bot_id,
-                            owner_id=acc.id,
-                            name=b["name"] or "bot",
-                            token=token or f"none:{bot_id}",
-                        )
+                        eb = em.Bot(public_id=bot_id, owner_id=acc.id, name=b["name"] or "bot",
+                                    token=token or f"none:{bot_id}")
                         db.add(eb)
                         try:
                             db.flush()
@@ -310,7 +293,6 @@ def _patch_sync_bot() -> None:
                                 _clear_engine_bot_data(db, int(eb.id))
                                 _clear_appdb_bot_data([str(eb.public_id or ""), str(eb.id), str(bot_id)])
                             eb.public_id = bot_id
-
                     eb.owner_id = acc.id
                     eb.name = b["name"] or eb.name
                     eb.username = (b["username"] or "").lstrip("@")
@@ -339,7 +321,6 @@ def _patch_sync_bot() -> None:
                     except Exception:
                         pass
                     eb.deleted_at = None
-
                     try:
                         cmds = appdb.jload(b["commands_json"], [])
                     except Exception:
@@ -403,8 +384,66 @@ def _patch_sync_bot() -> None:
         pass
 
 
+def _patch_send_text() -> None:
+    """bot.sendMessage(Bot.getData(key)) must send 1 not \"1\" for numeric values."""
+    try:
+        from backend.telegram import bot_wrapper as bw
+        def _to_json_str(v):
+            import json as _json
+            if v is None:
+                return ""
+            if type(v).__name__ in ("_TBCNum", "_TBCOptionalStr") or (
+                not isinstance(v, (str, bytes, int, float, bool, dict, list, tuple))
+                and hasattr(v, "_v")
+            ):
+                try:
+                    v = v._v
+                except Exception:
+                    pass
+                if v is None:
+                    return ""
+            if isinstance(v, bool):
+                return "true" if v else "false"
+            if isinstance(v, (int, float)):
+                if isinstance(v, float) and v == int(v) and abs(v) < 1e15:
+                    return str(int(v))
+                return str(v)
+            if isinstance(v, str):
+                return v
+            if (
+                type(v).__name__ not in ("MessageObject", "MsgFacade", "CallbackQueryObject", "_AttrDict", "_TBCOptionalStr")
+                and not isinstance(v, (dict, list))
+                and hasattr(v, "status_code") and hasattr(v, "text")
+                and not hasattr(v, "message_id") and not hasattr(v, "update_type")
+            ):
+                try:
+                    sc = getattr(v, "status_code", None)
+                    body = str(getattr(v, "text", "") or "")
+                    if len(body) > 3500:
+                        body = body[:3500] + "…"
+                    return f"<{sc}> {body}"
+                except Exception:
+                    pass
+            try:
+                if hasattr(v, "_raw") and callable(getattr(v, "__str__", None)):
+                    s = str(v)
+                    if s and s != "None":
+                        return s
+            except Exception:
+                pass
+            try:
+                return _json.dumps(v, ensure_ascii=False, default=str)
+            except TypeError:
+                return str(v)
+        bw._to_json_str = _to_json_str
+        log.info("sendMessage text coerce fixed (_TBCNum no extra quotes)")
+    except Exception as e:
+        log.warning("send text patch: %s", e)
+
+
 _ensure_schema()
 _patch_plans()
 _patch_bot_data()
 _patch_kv_merge()
 _patch_sync_bot()
+_patch_send_text()
