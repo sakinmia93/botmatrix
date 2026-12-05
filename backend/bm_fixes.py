@@ -1,4 +1,4 @@
-"""Runtime fixes: schema, dual-store Bot data, kv merge, sync_bot token conflict."""
+"""Runtime fixes: schema, dual-store, kv isolation, sync_bot token + data isolation."""
 from __future__ import annotations
 import json
 import logging
@@ -60,6 +60,33 @@ def _patch_plans() -> None:
             log.info("next_reset_label patched")
     except Exception as e:
         log.warning("plans patch: %s", e)
+
+
+def _clear_engine_bot_data(db, engine_bot_id: int) -> None:
+    """Wipe BotData + UserData for one engine bot so a new public_id starts clean."""
+    try:
+        from backend import models as em
+        n1 = db.query(em.BotData).filter_by(bot_id=engine_bot_id).delete(synchronize_session=False)
+        n2 = db.query(em.UserData).filter_by(bot_id=engine_bot_id).delete(synchronize_session=False)
+        try:
+            db.query(em.UserState).filter_by(bot_id=engine_bot_id).delete(synchronize_session=False)
+        except Exception:
+            pass
+        log.info("cleared engine bot data pk=%s bot_data=%s user_data=%s", engine_bot_id, n1, n2)
+    except Exception as e:
+        log.warning("clear engine data: %s", e)
+
+
+def _clear_appdb_bot_data(bot_keys) -> None:
+    try:
+        from backend import appdb
+        with appdb.db() as c:
+            for bid in bot_keys:
+                if not bid:
+                    continue
+                c.execute("DELETE FROM bot_data WHERE bot_id=?", (str(bid),))
+    except Exception as e:
+        log.debug("clear appdb bot_data: %s", e)
 
 
 def _patch_bot_data() -> None:
@@ -151,96 +178,57 @@ def _patch_bot_data() -> None:
 
 
 def _patch_kv_merge() -> None:
+    """Do NOT merge foreign bots' data. SQLAlchemy is source of truth per engine bot."""
     try:
         from backend import services
         _orig = services.kv_data
 
         def kv_data(uid: str, bot_id: str, q: dict | None = None) -> dict:
+            empty = {
+                "scope": (q or {}).get("scope") or "bot",
+                "rows": [], "total": 0, "page": 1, "totalPages": 1,
+                "counts": {"bot": 0, "user": 0, "users": 0},
+            }
             try:
                 result = _orig(uid, bot_id, q)
             except Exception as e:
-                log.warning("kv_data orig: %s", e)
-                result = {"scope": (q or {}).get("scope") or "bot", "rows": [], "total": 0, "page": 1, "totalPages": 1, "counts": {"bot": 0, "user": 0, "users": 0}}
+                log.warning("kv_data: %s", e)
+                return empty
             try:
-                q = q or {}
-                scope = "user" if q.get("scope") == "user" else "bot"
-                if scope != "bot":
-                    return result
-                from backend import appdb
-                search = (q.get("search") or "").strip().lower()
-                existing_keys = {str(r.get("key") or "") for r in (result.get("rows") or [])}
-                extra = []
-                ids_to_try = [str(bot_id)]
-                try:
-                    from backend import runtime
-                    from backend.database import SessionLocal
-                    db = SessionLocal()
-                    try:
-                        try:
-                            db.rollback()
-                        except Exception:
-                            pass
-                        pk = runtime.engine_pk(bot_id, db)
-                        if pk:
-                            ids_to_try.append(str(pk))
-                    finally:
-                        db.close()
-                except Exception:
-                    pass
-                with appdb.read() as c:
-                    rows = []
-                    for bid in ids_to_try:
-                        rows = appdb.rows(
-                            c,
-                            "SELECT key, value, updated_at FROM bot_data WHERE bot_id=? ORDER BY key LIMIT 1000",
-                            (bid,),
-                        ) or []
-                        if rows:
-                            break
-                    for r in rows:
-                        k = str(r["key"] if isinstance(r, dict) else r[0])
-                        if k in existing_keys or k.startswith("__"):
-                            continue
-                        raw_val = r["value"] if isinstance(r, dict) else r[1]
-                        if search and search not in k.lower() and search not in str(raw_val).lower():
-                            continue
-                        val = raw_val
-                        typ = "string"
-                        try:
-                            parsed = json.loads(val)
-                            if isinstance(parsed, bool):
-                                typ = "boolean"
-                            elif isinstance(parsed, (int, float)):
-                                typ = "number"
-                            elif isinstance(parsed, (dict, list)):
-                                typ = "json"
-                            val = parsed if not isinstance(parsed, str) else parsed
-                        except Exception:
-                            pass
-                        if not isinstance(val, str):
-                            val = json.dumps(val, ensure_ascii=False, default=str)
-                        extra.append({"id": f"appdb:{k}", "key": k, "value": str(val)[:20000], "type": typ, "source": "appdb"})
-                        existing_keys.add(k)
-                if extra:
-                    rows_out = list(result.get("rows") or []) + extra
-                    total = int(result.get("total") or 0) + len(extra)
+                rows = list(result.get("rows") or [])
+                clean = []
+                for r in rows:
+                    k = str(r.get("key") or "")
+                    if k.startswith("__"):
+                        continue
+                    if k.startswith("none:"):
+                        continue
+                    clean.append(r)
+                if len(clean) != len(rows):
+                    total = int(result.get("total") or 0) - (len(rows) - len(clean))
                     counts = dict(result.get("counts") or {})
-                    counts["bot"] = int(counts.get("bot") or 0) + len(extra)
-                    lim = int(result.get("limit") or 25)
-                    result = {**result, "rows": rows_out, "total": total, "counts": counts,
-                              "totalPages": max(1, (total + lim - 1) // lim)}
+                    if result.get("scope") == "bot":
+                        counts["bot"] = max(0, int(counts.get("bot") or 0) - (len(rows) - len(clean)))
+                    lim = 25
+                    result = {
+                        **result,
+                        "rows": clean,
+                        "total": max(0, total),
+                        "counts": counts,
+                        "totalPages": max(1, (max(0, total) + lim - 1) // lim),
+                    }
             except Exception as e:
-                log.debug("kv merge appdb: %s", e)
+                log.debug("kv filter: %s", e)
             return result
 
         services.kv_data = kv_data
-        log.info("kv_data appdb merge applied")
+        log.info("kv_data isolation filter applied (no cross-bot appdb merge)")
     except Exception as e:
         log.warning("kv merge: %s", e)
 
 
 def _patch_sync_bot() -> None:
-    """Prevent bots_token_key UniqueViolation / PendingRollbackError."""
+    """Token unique fix + per-public_id data isolation (clear data when public_id changes)."""
     def _wrap(mod_name: str) -> None:
         try:
             import importlib
@@ -274,9 +262,16 @@ def _patch_sync_bot() -> None:
                         db.add(acc)
                         db.flush()
                     acc.points = int(u["points"] or 0)
+
                     eb = db.query(em.Bot).filter_by(public_id=bot_id).first()
                     by_tok = db.query(em.Bot).filter_by(token=token).first() if token else None
+
                     if by_tok and (not eb or by_tok.id != eb.id):
+                        old_pub = str(by_tok.public_id or "")
+                        if old_pub and old_pub != str(bot_id):
+                            _clear_engine_bot_data(db, int(by_tok.id))
+                            _clear_appdb_bot_data([old_pub, str(by_tok.id), str(bot_id)])
+                            log.info("reclaimed token row pk=%s old_public=%s → %s (data cleared)", by_tok.id, old_pub, bot_id)
                         if eb and eb.id != by_tok.id:
                             try:
                                 eb.token = f"none:reclaimed:{eb.id}"
@@ -290,9 +285,14 @@ def _patch_sync_bot() -> None:
                                 eb = None
                         by_tok.public_id = bot_id
                         eb = by_tok
+
                     if not eb:
-                        eb = em.Bot(public_id=bot_id, owner_id=acc.id, name=b["name"] or "bot",
-                                    token=token or f"none:{bot_id}")
+                        eb = em.Bot(
+                            public_id=bot_id,
+                            owner_id=acc.id,
+                            name=b["name"] or "bot",
+                            token=token or f"none:{bot_id}",
+                        )
                         db.add(eb)
                         try:
                             db.flush()
@@ -306,7 +306,11 @@ def _patch_sync_bot() -> None:
                                 eb = db.query(em.Bot).filter_by(public_id=bot_id).first()
                             if not eb:
                                 raise
+                            if str(eb.public_id or "") != str(bot_id):
+                                _clear_engine_bot_data(db, int(eb.id))
+                                _clear_appdb_bot_data([str(eb.public_id or ""), str(eb.id), str(bot_id)])
                             eb.public_id = bot_id
+
                     eb.owner_id = acc.id
                     eb.name = b["name"] or eb.name
                     eb.username = (b["username"] or "").lstrip("@")
@@ -335,6 +339,7 @@ def _patch_sync_bot() -> None:
                     except Exception:
                         pass
                     eb.deleted_at = None
+
                     try:
                         cmds = appdb.jload(b["commands_json"], [])
                     except Exception:
@@ -387,7 +392,7 @@ def _patch_sync_bot() -> None:
 
             sync_bot._bm_token_fixed = True
             mod.sync_bot = sync_bot
-            log.info("sync_bot token-conflict fix applied on %s", mod_name)
+            log.info("sync_bot isolation fix applied on %s", mod_name)
         except Exception as e:
             log.warning("sync_bot patch %s: %s", mod_name, e)
 
