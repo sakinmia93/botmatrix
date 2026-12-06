@@ -28,7 +28,7 @@ class Bot(Base):
     public_id = Column(String(32), unique=True, index=True, nullable=True)
     owner_id = Column(Integer, ForeignKey("accounts.id"))
     name = Column(String, nullable=False)
-    token = Column(String, nullable=False, unique=True)
+    token = Column(String, nullable=False, unique=False)  # same Telegram token OK on multiple platform bots
     username = Column(String, nullable=True)
     is_running = Column(Boolean, default=False)
     webhook_set = Column(Boolean, default=False)
