@@ -97,6 +97,11 @@ def _try_full() -> bool:
         log.info("bm_fixes loaded")
     except Exception as e:
         log.warning("bm_fixes: %s", e)
+    try:
+        from backend import bm_kv_fix  # noqa
+        log.info("bm_kv_fix loaded")
+    except Exception as e:
+        log.warning("bm_kv_fix: %s", e)
     for name in ("server_full.py", "server_core.py"):
         p = base / name
         if p.exists() and p.stat().st_size > 20000:
