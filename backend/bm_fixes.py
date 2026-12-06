@@ -1,4 +1,4 @@
-"""Runtime fixes: schema, dual-store, kv isolation, sync_bot token + data isolation."""
+"""Runtime fixes: same-token multi-bot, per-public_id data isolation, schema, sendMessage."""
 from __future__ import annotations
 import json
 import logging
@@ -42,6 +42,59 @@ def _ensure_schema() -> None:
         log.warning("schema: %s", e)
 
 
+def _drop_token_unique() -> None:
+    """Allow the same Telegram token on multiple platform bots (separate engine rows + data)."""
+    try:
+        from backend.database import engine
+        from sqlalchemy import text
+        with engine.begin() as conn:
+            for stmt in (
+                "ALTER TABLE bots DROP CONSTRAINT IF EXISTS bots_token_key",
+                "ALTER TABLE bots DROP CONSTRAINT IF EXISTS bots_token_key1",
+                "ALTER TABLE bot DROP CONSTRAINT IF EXISTS bot_token_key",
+            ):
+                try:
+                    conn.execute(text(stmt))
+                except Exception:
+                    pass
+            try:
+                rows = conn.execute(text(
+                    """
+                    SELECT c.conname
+                    FROM pg_constraint c
+                    JOIN pg_class t ON c.conrelid = t.oid
+                    JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY (c.conkey)
+                    WHERE t.relname = 'bots' AND c.contype = 'u' AND a.attname = 'token'
+                    """
+                )).fetchall()
+                for (name,) in rows or []:
+                    try:
+                        conn.execute(text(f'ALTER TABLE bots DROP CONSTRAINT IF EXISTS "{name}"'))
+                        log.info("dropped unique constraint %s on bots.token", name)
+                    except Exception as e:
+                        log.debug("drop %s: %s", name, e)
+            except Exception as e:
+                log.debug("pg constraint lookup: %s", e)
+            try:
+                rows = conn.execute(text(
+                    """
+                    SELECT indexname FROM pg_indexes
+                    WHERE tablename = 'bots' AND indexdef ILIKE '%UNIQUE%' AND indexdef ILIKE '%token%'
+                    """
+                )).fetchall()
+                for (name,) in rows or []:
+                    try:
+                        conn.execute(text(f'DROP INDEX IF EXISTS "{name}"'))
+                        log.info("dropped unique index %s on bots.token", name)
+                    except Exception as e:
+                        log.debug("drop index %s: %s", name, e)
+            except Exception as e:
+                log.debug("pg index lookup: %s", e)
+        log.info("bots.token unique constraint relaxed (same token allowed on multiple bots)")
+    except Exception as e:
+        log.warning("drop token unique: %s", e)
+
+
 def _patch_plans() -> None:
     try:
         from backend import plans as _pl
@@ -60,32 +113,6 @@ def _patch_plans() -> None:
             log.info("next_reset_label patched")
     except Exception as e:
         log.warning("plans patch: %s", e)
-
-
-def _clear_engine_bot_data(db, engine_bot_id: int) -> None:
-    try:
-        from backend import models as em
-        n1 = db.query(em.BotData).filter_by(bot_id=engine_bot_id).delete(synchronize_session=False)
-        n2 = db.query(em.UserData).filter_by(bot_id=engine_bot_id).delete(synchronize_session=False)
-        try:
-            db.query(em.UserState).filter_by(bot_id=engine_bot_id).delete(synchronize_session=False)
-        except Exception:
-            pass
-        log.info("cleared engine bot data pk=%s bot_data=%s user_data=%s", engine_bot_id, n1, n2)
-    except Exception as e:
-        log.warning("clear engine data: %s", e)
-
-
-def _clear_appdb_bot_data(bot_keys) -> None:
-    try:
-        from backend import appdb
-        with appdb.db() as c:
-            for bid in bot_keys:
-                if not bid:
-                    continue
-                c.execute("DELETE FROM bot_data WHERE bot_id=?", (str(bid),))
-    except Exception as e:
-        log.debug("clear appdb bot_data: %s", e)
 
 
 def _patch_bot_data() -> None:
@@ -171,7 +198,7 @@ def _patch_bot_data() -> None:
 
         BDO.saveData = saveData
         BDO.getData = getData
-        log.info("BotDataObject dual-store bridge applied (SQLAlchemy primary + appdb mirror)")
+        log.info("BotDataObject dual-store bridge applied")
     except Exception as e:
         log.warning("bot data patch: %s", e)
 
@@ -194,37 +221,34 @@ def _patch_kv_merge() -> None:
                 return empty
             try:
                 rows = list(result.get("rows") or [])
-                clean = []
-                for r in rows:
-                    k = str(r.get("key") or "")
-                    if k.startswith("__") or k.startswith("none:"):
-                        continue
-                    clean.append(r)
+                clean = [r for r in rows if not str(r.get("key") or "").startswith(("__", "none:"))]
                 if len(clean) != len(rows):
-                    total = int(result.get("total") or 0) - (len(rows) - len(clean))
+                    total = max(0, int(result.get("total") or 0) - (len(rows) - len(clean)))
                     counts = dict(result.get("counts") or {})
                     if result.get("scope") == "bot":
                         counts["bot"] = max(0, int(counts.get("bot") or 0) - (len(rows) - len(clean)))
-                    lim = 25
-                    result = {**result, "rows": clean, "total": max(0, total), "counts": counts,
-                              "totalPages": max(1, (max(0, total) + lim - 1) // lim)}
+                    result = {**result, "rows": clean, "total": total, "counts": counts,
+                              "totalPages": max(1, (total + 24) // 25)}
             except Exception as e:
                 log.debug("kv filter: %s", e)
             return result
 
         services.kv_data = kv_data
-        log.info("kv_data isolation filter applied (no cross-bot appdb merge)")
+        log.info("kv_data isolation filter applied")
     except Exception as e:
         log.warning("kv merge: %s", e)
 
 
 def _patch_sync_bot() -> None:
+    """One engine row per public_id. Same Telegram token allowed on many bots.
+    Never steal another public_id's row. Never wipe another bot's data.
+    """
     def _wrap(mod_name: str) -> None:
         try:
             import importlib
             mod = importlib.import_module(mod_name)
             orig = getattr(mod, "sync_bot", None)
-            if not orig or getattr(orig, "_bm_token_fixed", False):
+            if not orig or getattr(orig, "_bm_same_token", False):
                 return
 
             def sync_bot(bot_id, db=None):
@@ -252,62 +276,57 @@ def _patch_sync_bot() -> None:
                         db.add(acc)
                         db.flush()
                     acc.points = int(u["points"] or 0)
+
+                    # ONLY match by public_id — never reclaim another bot's row by token
                     eb = db.query(em.Bot).filter_by(public_id=bot_id).first()
-                    by_tok = db.query(em.Bot).filter_by(token=token).first() if token else None
-                    if by_tok and (not eb or by_tok.id != eb.id):
-                        old_pub = str(by_tok.public_id or "")
-                        if old_pub and old_pub != str(bot_id):
-                            _clear_engine_bot_data(db, int(by_tok.id))
-                            _clear_appdb_bot_data([old_pub, str(by_tok.id), str(bot_id)])
-                            log.info("reclaimed token row pk=%s old_public=%s → %s (data cleared)", by_tok.id, old_pub, bot_id)
-                        if eb and eb.id != by_tok.id:
-                            try:
-                                eb.token = f"none:reclaimed:{eb.id}"
-                                eb.public_id = f"orphan-{eb.id}-{bot_id}"[:64]
-                                db.flush()
-                            except Exception:
-                                try:
-                                    db.rollback()
-                                except Exception:
-                                    pass
-                                eb = None
-                        by_tok.public_id = bot_id
-                        eb = by_tok
                     if not eb:
-                        eb = em.Bot(public_id=bot_id, owner_id=acc.id, name=b["name"] or "bot",
-                                    token=token or f"none:{bot_id}")
+                        eb = em.Bot(
+                            public_id=bot_id,
+                            owner_id=acc.id,
+                            name=b["name"] or "bot",
+                            token=token or f"none:{bot_id}",
+                        )
                         db.add(eb)
                         try:
                             db.flush()
-                        except Exception:
+                        except Exception as flush_err:
+                            log.warning("sync_bot flush: %s", flush_err)
                             try:
                                 db.rollback()
                             except Exception:
                                 pass
-                            eb = db.query(em.Bot).filter_by(token=token).first() if token else None
+                            try:
+                                _drop_token_unique()
+                            except Exception:
+                                pass
+                            eb = db.query(em.Bot).filter_by(public_id=bot_id).first()
                             if not eb:
-                                eb = db.query(em.Bot).filter_by(public_id=bot_id).first()
-                            if not eb:
-                                raise
-                            if str(eb.public_id or "") != str(bot_id):
-                                _clear_engine_bot_data(db, int(eb.id))
-                                _clear_appdb_bot_data([str(eb.public_id or ""), str(eb.id), str(bot_id)])
-                            eb.public_id = bot_id
+                                eb = em.Bot(
+                                    public_id=bot_id,
+                                    owner_id=acc.id,
+                                    name=b["name"] or "bot",
+                                    token=token or f"none:{bot_id}",
+                                )
+                                db.add(eb)
+                                db.flush()
+
                     eb.owner_id = acc.id
                     eb.name = b["name"] or eb.name
                     eb.username = (b["username"] or "").lstrip("@")
-                    if token and eb.token != token:
-                        clash = db.query(em.Bot).filter(em.Bot.token == token, em.Bot.id != eb.id).first()
-                        if clash:
-                            clash.token = f"none:moved:{clash.id}"
+                    if token:
+                        try:
+                            eb.token = token
+                            db.flush()
+                        except Exception as te:
+                            log.warning("token assign: %s — dropping unique and retry", te)
                             try:
-                                db.flush()
+                                db.rollback()
                             except Exception:
-                                try:
-                                    db.rollback()
-                                except Exception:
-                                    pass
-                        eb.token = token
+                                pass
+                            _drop_token_unique()
+                            eb = db.query(em.Bot).filter_by(public_id=bot_id).first()
+                            if eb:
+                                eb.token = token
                     try:
                         eb.auto_translate = bool(b["auto_translate"])
                     except Exception:
@@ -321,6 +340,7 @@ def _patch_sync_bot() -> None:
                     except Exception:
                         pass
                     eb.deleted_at = None
+
                     try:
                         cmds = appdb.jload(b["commands_json"], [])
                     except Exception:
@@ -350,7 +370,7 @@ def _patch_sync_bot() -> None:
                     db.commit()
                     return int(eb.id)
                 except Exception as e:
-                    log.warning("sync_bot fixed: %s", e)
+                    log.warning("sync_bot same-token: %s", e)
                     try:
                         db.rollback()
                     except Exception:
@@ -371,9 +391,9 @@ def _patch_sync_bot() -> None:
                         except Exception:
                             pass
 
-            sync_bot._bm_token_fixed = True
+            sync_bot._bm_same_token = True
             mod.sync_bot = sync_bot
-            log.info("sync_bot isolation fix applied on %s", mod_name)
+            log.info("sync_bot same-token multi-bot fix applied on %s", mod_name)
         except Exception as e:
             log.warning("sync_bot patch %s: %s", mod_name, e)
 
@@ -385,7 +405,6 @@ def _patch_sync_bot() -> None:
 
 
 def _patch_send_text() -> None:
-    """bot.sendMessage(Bot.getData(key)) must send 1 not \"1\" for numeric values."""
     try:
         from backend.telegram import bot_wrapper as bw
         def _to_json_str(v):
@@ -410,27 +429,6 @@ def _patch_send_text() -> None:
                 return str(v)
             if isinstance(v, str):
                 return v
-            if (
-                type(v).__name__ not in ("MessageObject", "MsgFacade", "CallbackQueryObject", "_AttrDict", "_TBCOptionalStr")
-                and not isinstance(v, (dict, list))
-                and hasattr(v, "status_code") and hasattr(v, "text")
-                and not hasattr(v, "message_id") and not hasattr(v, "update_type")
-            ):
-                try:
-                    sc = getattr(v, "status_code", None)
-                    body = str(getattr(v, "text", "") or "")
-                    if len(body) > 3500:
-                        body = body[:3500] + "…"
-                    return f"<{sc}> {body}"
-                except Exception:
-                    pass
-            try:
-                if hasattr(v, "_raw") and callable(getattr(v, "__str__", None)):
-                    s = str(v)
-                    if s and s != "None":
-                        return s
-            except Exception:
-                pass
             try:
                 return _json.dumps(v, ensure_ascii=False, default=str)
             except TypeError:
@@ -441,7 +439,19 @@ def _patch_send_text() -> None:
         log.warning("send text patch: %s", e)
 
 
+def _patch_models_token_unique() -> None:
+    try:
+        from backend import models as em
+        col = em.Bot.__table__.c.token
+        col.unique = False
+        log.info("models.Bot.token unique=False")
+    except Exception as e:
+        log.warning("models token unique: %s", e)
+
+
+_drop_token_unique()
 _ensure_schema()
+_patch_models_token_unique()
 _patch_plans()
 _patch_bot_data()
 _patch_kv_merge()
