@@ -1,9 +1,10 @@
-"""Robust Database tab handlers — applied by bm_fixes."""
+"""Robust Database tab handlers — applied by bm_fixes / bootstrap."""
 from __future__ import annotations
 import json
 import logging
 
 log = logging.getLogger("bm_fixes")
+
 
 def apply():
     try:
@@ -38,6 +39,32 @@ def apply():
             return True
         return False
 
+    def _appdb_bot_rows(bot_id: str, pk):
+        out = []
+        try:
+            from backend import appdb
+            ids = [str(bot_id)]
+            if pk is not None:
+                ids.append(str(pk))
+            seen = set()
+            with appdb.read() as c:
+                for bid in ids:
+                    rows = appdb.rows(
+                        c,
+                        "SELECT key, value, updated_at FROM bot_data WHERE bot_id=? ORDER BY key LIMIT 2000",
+                        (bid,),
+                    ) or []
+                    for r in rows:
+                        k = str(r["key"] if isinstance(r, dict) else r[0])
+                        if k in seen or _is_hidden(k):
+                            continue
+                        seen.add(k)
+                        raw = r["value"] if isinstance(r, dict) else r[1]
+                        out.append({"id": f"appdb:{bid}:{k}", "key": k, "value": raw})
+        except Exception as e:
+            log.debug("appdb bot rows: %s", e)
+        return out
+
     def kv_data(uid: str, bot_id: str, q: dict | None = None) -> dict:
         q = q or {}
         scope = "user" if q.get("scope") == "user" else "bot"
@@ -54,7 +81,6 @@ def apply():
         try:
             from backend import models as em, runtime
             from backend.database import SessionLocal
-            from backend.errors import ApiError
             try:
                 services.own_bot(uid, bot_id)
             except Exception:
@@ -76,21 +102,38 @@ def apply():
                         except Exception:
                             pass
                         pk = runtime.engine_pk(bot_id, db)
-                if not pk:
-                    return empty
-                bot_rows_all = db.query(em.BotData).filter(em.BotData.bot_id == pk).all()
-                user_rows_all = db.query(em.UserData).filter(em.UserData.bot_id == pk).all()
-                bot_vis = [r for r in bot_rows_all if not _is_hidden(r.key)]
-                user_vis = [r for r in user_rows_all if not _is_hidden(r.key)]
+
+                bot_vis = []
+                user_vis = []
+                if pk:
+                    bot_rows_all = db.query(em.BotData).filter(em.BotData.bot_id == int(pk)).all()
+                    user_rows_all = db.query(em.UserData).filter(em.UserData.bot_id == int(pk)).all()
+                    bot_vis = [r for r in bot_rows_all if not _is_hidden(r.key)]
+                    user_vis = [r for r in user_rows_all if not _is_hidden(r.key)]
+
+                # Always merge appdb bot keys (Bot.saveData dual-write / legacy)
+                sa_keys = {str(r.key) for r in bot_vis}
+                for ar in _appdb_bot_rows(bot_id, pk):
+                    if ar["key"] not in sa_keys:
+                        class _R:
+                            pass
+                        o = _R()
+                        o.id = ar["id"]
+                        o.key = ar["key"]
+                        o.value = ar["value"]
+                        bot_vis.append(o)
+                        sa_keys.add(ar["key"])
+
                 counts = {
                     "bot": len(bot_vis),
                     "user": len(user_vis),
-                    "users": len({r.telegram_user_id for r in user_vis}),
+                    "users": len({getattr(r, "telegram_user_id", None) for r in user_vis}),
                 }
+
                 if scope == "bot":
                     rows = bot_vis
                     if search:
-                        rows = [r for r in rows if search in str(r.key).lower() or search in str(r.value).lower()]
+                        rows = [r for r in rows if search in str(r.key).lower() or search in str(getattr(r, "value", "")).lower()]
                     total = len(rows)
                     rows = sorted(rows, key=lambda r: str(r.key))[(page - 1) * limit: page * limit]
                     out = []
@@ -98,6 +141,8 @@ def apply():
                         val, typ = _safe_dec(r.value)
                         out.append({"id": str(r.id), "key": r.key, "value": str(val)[:20000], "type": typ})
                 else:
+                    if not pk:
+                        return empty
                     rows = user_vis
                     uid_f = str(q.get("userId") or "").strip()
                     if uid_f.lstrip("-").isdigit():
@@ -162,8 +207,9 @@ def apply():
             services.own_bot(uid, bot_id)
         except Exception:
             pass
-        from backend import models as em, runtime
+        from backend import models as em, runtime, appdb
         from backend.database import SessionLocal
+        from datetime import datetime, timezone
         db = SessionLocal()
         try:
             try:
@@ -176,20 +222,30 @@ def apply():
             if not pk:
                 raise ApiError("Start the bot once so its database exists.", 400)
             if scope == "bot":
-                row = db.query(em.BotData).filter_by(bot_id=pk, key=key).first()
+                row = db.query(em.BotData).filter_by(bot_id=int(pk), key=key).first()
                 if row:
                     row.value = val
                 else:
-                    db.add(em.BotData(bot_id=pk, key=key, value=val))
+                    db.add(em.BotData(bot_id=int(pk), key=key, value=val))
+                try:
+                    now = datetime.now(timezone.utc).isoformat()
+                    with appdb.db() as c:
+                        for bid in (str(bot_id), str(pk)):
+                            c.execute(
+                                "INSERT OR REPLACE INTO bot_data (bot_id, key, value, updated_at) VALUES (?,?,?,?)",
+                                (bid, key, val, now),
+                            )
+                except Exception as me:
+                    log.debug("kv_set appdb mirror: %s", me)
             else:
                 tid = str(body.get("userId") or "")
                 if not tid.lstrip("-").isdigit():
                     raise ApiError("A Telegram user ID is required.", 400)
-                row = db.query(em.UserData).filter_by(bot_id=pk, telegram_user_id=int(tid), key=key).first()
+                row = db.query(em.UserData).filter_by(bot_id=int(pk), telegram_user_id=int(tid), key=key).first()
                 if row:
                     row.value = val
                 else:
-                    db.add(em.UserData(bot_id=pk, telegram_user_id=int(tid), key=key, value=val))
+                    db.add(em.UserData(bot_id=int(pk), telegram_user_id=int(tid), key=key, value=val))
             db.commit()
         except ApiError:
             raise
@@ -209,6 +265,6 @@ def apply():
 
     services.kv_data = kv_data
     services.kv_set = kv_set
-    log.info("kv_data/kv_set robust Database-tab handlers applied")
+    log.info("kv_data/kv_set robust Database-tab handlers applied (bot+user+appdb merge)")
 
 apply()
