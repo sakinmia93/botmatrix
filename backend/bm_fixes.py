@@ -43,7 +43,6 @@ def _ensure_schema() -> None:
 
 
 def _drop_token_unique() -> None:
-    """Allow the same Telegram token on multiple platform bots (separate engine rows + data)."""
     try:
         from backend.database import engine
         from sqlalchemy import text
@@ -205,44 +204,23 @@ def _patch_bot_data() -> None:
 
 def _patch_kv_merge() -> None:
     try:
-        from backend import services
-        _orig = services.kv_data
-
-        def kv_data(uid: str, bot_id: str, q: dict | None = None) -> dict:
-            empty = {
-                "scope": (q or {}).get("scope") or "bot",
-                "rows": [], "total": 0, "page": 1, "totalPages": 1,
-                "counts": {"bot": 0, "user": 0, "users": 0},
-            }
-            try:
-                result = _orig(uid, bot_id, q)
-            except Exception as e:
-                log.warning("kv_data: %s", e)
-                return empty
-            try:
-                rows = list(result.get("rows") or [])
-                clean = [r for r in rows if not str(r.get("key") or "").startswith(("__", "none:"))]
-                if len(clean) != len(rows):
-                    total = max(0, int(result.get("total") or 0) - (len(rows) - len(clean)))
-                    counts = dict(result.get("counts") or {})
-                    if result.get("scope") == "bot":
-                        counts["bot"] = max(0, int(counts.get("bot") or 0) - (len(rows) - len(clean)))
-                    result = {**result, "rows": clean, "total": total, "counts": counts,
-                              "totalPages": max(1, (total + 24) // 25)}
-            except Exception as e:
-                log.debug("kv filter: %s", e)
-            return result
-
-        services.kv_data = kv_data
-        log.info("kv_data isolation filter applied")
+        from backend import bm_kv_fix  # noqa: F401 — runs apply() on import
+        log.info("bm_kv_fix loaded")
     except Exception as e:
-        log.warning("kv merge: %s", e)
+        log.warning("bm_kv_fix: %s", e)
+        try:
+            import importlib.util, pathlib
+            p = pathlib.Path(__file__).resolve().parent / "bm_kv_fix.py"
+            if p.is_file():
+                spec = importlib.util.spec_from_file_location("bm_kv_fix", p)
+                m = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(m)
+        except Exception as e2:
+            log.warning("bm_kv_fix fallback: %s", e2)
 
 
 def _patch_sync_bot() -> None:
-    """One engine row per public_id. Same Telegram token allowed on many bots.
-    Never steal another public_id's row. Never wipe another bot's data.
-    """
+    """One engine row per public_id. Same Telegram token allowed on many bots."""
     def _wrap(mod_name: str) -> None:
         try:
             import importlib
@@ -276,8 +254,6 @@ def _patch_sync_bot() -> None:
                         db.add(acc)
                         db.flush()
                     acc.points = int(u["points"] or 0)
-
-                    # ONLY match by public_id — never reclaim another bot's row by token
                     eb = db.query(em.Bot).filter_by(public_id=bot_id).first()
                     if not eb:
                         eb = em.Bot(
@@ -309,7 +285,6 @@ def _patch_sync_bot() -> None:
                                 )
                                 db.add(eb)
                                 db.flush()
-
                     eb.owner_id = acc.id
                     eb.name = b["name"] or eb.name
                     eb.username = (b["username"] or "").lstrip("@")
@@ -340,7 +315,6 @@ def _patch_sync_bot() -> None:
                     except Exception:
                         pass
                     eb.deleted_at = None
-
                     try:
                         cmds = appdb.jload(b["commands_json"], [])
                     except Exception:
