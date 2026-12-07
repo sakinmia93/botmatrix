@@ -91,7 +91,6 @@ def _expand_all(base: Path) -> None:
 def _try_full() -> bool:
     base = Path(__file__).resolve().parent
     _expand_all(base)
-    # schema first so missing columns exist before any handler runs
     try:
         from backend import bm_schema_fix  # noqa
         log.info("bm_schema_fix loaded")
@@ -102,6 +101,11 @@ def _try_full() -> bool:
         log.info("bm_fixes loaded")
     except Exception as e:
         log.warning("bm_fixes: %s", e)
+    try:
+        from backend import bm_token_data_fix  # noqa
+        log.info("bm_token_data_fix loaded")
+    except Exception as e:
+        log.warning("bm_token_data_fix: %s", e)
     try:
         from backend import bm_kv_fix  # noqa
         log.info("bm_kv_fix loaded")
@@ -117,12 +121,16 @@ def _try_full() -> bool:
         log.info("bm_chats_fix loaded")
     except Exception as e:
         log.warning("bm_chats_fix: %s", e)
-    # re-apply schema/admins after other modules in case they touched tables
     try:
         from backend import bm_schema_fix as _ss
         _ss.apply()
     except Exception as e:
         log.warning("bm_schema_fix re-apply: %s", e)
+    try:
+        from backend import bm_token_data_fix as _td
+        _td.apply()
+    except Exception as e:
+        log.warning("bm_token_data_fix re-apply: %s", e)
     for name in ("server_full.py", "server_core.py"):
         p = base / name
         if p.exists() and p.stat().st_size > 20000:
