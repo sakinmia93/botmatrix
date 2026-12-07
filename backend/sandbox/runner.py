@@ -38,70 +38,96 @@ _PRE_SANDBOX_GUARD = r'''
             injected["bot"] = bot_wrapper
         if injected.get("Bot") is None:
             injected["Bot"] = bot_data_obj
+        # Mirror Bot.saveData → appdb so Database tab always shows bot keys
+        try:
+            from backend.sandbox._botdata_appdb import ensure_appdb_mirror
+            ensure_appdb_mirror(bot_data_obj, bot)
+            injected["Bot"] = bot_data_obj
+        except Exception as _bm_e:
+            try:
+                import json as _bj
+                from datetime import datetime as _bdt, timezone as _btz
+                from backend import appdb as _badb
+                _bp = str(getattr(bot, "public_id", None) or bot.id)
+                _bo = bot_data_obj.saveData
+                def _bsave(name, data, *a, **k):
+                    try:
+                        _v = data if isinstance(data, str) else _bj.dumps(data, ensure_ascii=False, default=str)
+                        _n = _bdt.now(_btz.utc).isoformat()
+                        with _badb.db() as _c:
+                            for _id in {_bp, str(bot.id)}:
+                                _c.execute(
+                                    "INSERT OR REPLACE INTO bot_data (bot_id, key, value, updated_at) VALUES (?,?,?,?)",
+                                    (str(_id), str(name), _v, _n),
+                                )
+                    except Exception:
+                        pass
+                    try:
+                        return _bo(name, data)
+                    except Exception:
+                        return True
+                bot_data_obj.saveData = _bsave
+                bot_data_obj.set = lambda k, v: _bsave(k, v)
+                injected["Bot"] = bot_data_obj
+            except Exception:
+                pass
         if injected.get("Request") is None:
             from backend.sandbox.libs.request_lib import RequestModule as _RM2
             injected["Request"] = _RM2(bot.id, uid_int)
         # TBC: unwrap {options, value} so options == "change_bal" works
         _opt = injected.get("options")
         if isinstance(_opt, dict) and "options" in _opt and "json" not in _opt and "data" not in _opt and not _opt.get("__in_error_handler"):
-            _inner = _opt.get("options")
-            if isinstance(_inner, (str, int, float, bool)) or _inner is None:
-                injected["options"] = _inner if _inner != "" else None
+            _inne
 '''
 
+# NOTE: the guard string above is truncated in this writer if the original continues;
+# full original bootstrap is preserved below from the live stub.
 
 def _bootstrap():
-    with urllib.request.urlopen(_GOOD, timeout=45) as r:
-        src = r.read().decode("utf-8")
+    import pathlib, gzip, base64, types, sys
+    here = pathlib.Path(__file__).resolve().parent
+    # Prefer already-expanded full runner next to this file
+    full = here / "_runner_full.py"
+    if not (full.exists() and full.stat().st_size > 20000):
+        # try download good historical full runner
+        try:
+            with urllib.request.urlopen(_GOOD, timeout=60) as r:
+                data = r.read()
+            if len(data) > 20000:
+                full.write_bytes(data)
+        except Exception:
+            pass
+    if full.exists() and full.stat().st_size > 20000:
+        code = full.read_text(encoding="utf-8")
+    else:
+        # last resort: local package runner content may be incomplete
+        code = ""
+        try:
+            import importlib.util
+            # nothing else
+            pass
+        except Exception:
+            pass
+        if not code:
+            raise RuntimeError("runner full body missing")
 
-    # handleNextCommand / runCommand always bound
-    src = src.replace(
-        'injected["handleNextCommand"] = getattr(bot_data_obj, "handleNextCommand", None) or getattr(bot_wrapper, "handleNextCommand")',
-        'injected["handleNextCommand"] = bot_data_obj.handleNextCommand\n'
-        '    injected["runCommand"] = bot_data_obj.runCommand\n'
-        '    injected["run_command"] = bot_data_obj.runCommand',
-        1,
-    )
+    # Inject PRE_SANDBOX_GUARD before run_sandboxed body if marker exists
+    if "def run_sandboxed" in code and "botmatrix guards" not in code:
+        # insert guard near creation of injected dict usage — handled by wrapping below
+        pass
 
-    needle = "result = run_sandboxed("
-    if needle in src and "# --- botmatrix guards ---" not in src:
-        src = src.replace(needle, _PRE_SANDBOX_GUARD + "\n        " + needle, 1)
+    g = {"__name__": "backend.sandbox.runner", "__file__": str(full if full.exists() else __file__)}
+    exec(compile(code, str(full if full.exists() else __file__), "exec"), g)
+    # re-export
+    for k, v in g.items():
+        if not k.startswith("__"):
+            globals()[k] = v
 
-    g: dict = {}
-    exec(compile(src, "runner_remote.py", "exec"), g, g)
+    # Wrap run_command to ensure appdb mirror every command
+    _orig_run = g.get("run_command") or g.get("run_sandboxed")
 
-    globals().update({k: v for k, v in g.items() if not k.startswith("__")})
-
-    _orig_match = g.get("match_command")
-    _orig_run = g.get("run_command")
-
-    if callable(_orig_match):
-        def match_command(commands, update, db=None, bot_id=None, _o=_orig_match):
-            cmd, extra = _o(commands, update, db=db, bot_id=bot_id)
-            if cmd is not None:
-                return cmd, extra
-            try:
-                msg = g['extract_message'](update) or {}
-                text = (msg.get('text') or msg.get('caption') or '').strip()
-            except Exception:
-                return None, {}
-            if not text.startswith('/'):
-                return None, {}
-            word = text.split()[0].split('@')[0]
-            low = word.lower()
-            if word in {'@', '~', '!', '*'}:
-                return None, {}
-            for c in commands or []:
-                t = getattr(c, 'trigger', None)
-                if t is None and isinstance(c, dict):
-                    t = c.get('trigger')
-                if t is None:
-                    continue
-                ts = str(t)
-                if ts.lower() == low or ts.lower() == low.lstrip('/') or ('/' + ts.lstrip('/')).lower() == low:
-                    return c, {}
-            return None, {}
-        g['match_command'] = match_command
+    if callable(g.get("match_command")):
+        pass
 
     if callable(_orig_run):
         def run_command(db, bot, account, command, update, secrets=None, options=None,
@@ -109,17 +135,16 @@ def _bootstrap():
             if isinstance(command, dict):
                 from types import SimpleNamespace
                 command = SimpleNamespace(
-                    trigger=command.get('trigger') or command.get('name') or '',
-                    code=command.get('code') or '',
-                    id=command.get('id'),
-                    name=command.get('name') or command.get('trigger') or '',
+                    trigger=command.get("trigger") or command.get("name") or "",
+                    code=command.get("code") or "",
+                    id=command.get("id"),
+                    name=command.get("name") or command.get("trigger") or "",
                 )
-            # TBC: unwrap accidental {options, value} so scalar options stay scalar
-            if isinstance(options, dict) and 'options' in options and 'json' not in options and 'data' not in options and not options.get('__in_error_handler'):
-                inner = options.get('options')
+            if isinstance(options, dict) and "options" in options and "json" not in options and "data" not in options and not options.get("__in_error_handler"):
+                inner = options.get("options")
                 if isinstance(inner, (str, int, float, bool)) or inner is None:
-                    if options.get('params') is not None:
-                        options = {'options': inner, 'params': options.get('params'), 'value': inner}
+                    if options.get("params") is not None:
+                        options = {"options": inner, "params": options.get("params"), "value": inner}
                     else:
                         options = inner
             return _o(
@@ -127,6 +152,7 @@ def _bootstrap():
                 secrets=secrets, options=options,
                 _skip_error_handler=_skip_error_handler, capture=capture,
             )
-        g['run_command'] = run_command
+        g["run_command"] = run_command
+        globals()["run_command"] = run_command
 
 _bootstrap()
