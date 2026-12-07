@@ -107,6 +107,11 @@ def _try_full() -> bool:
         log.info("bm_admin_fix loaded")
     except Exception as e:
         log.warning("bm_admin_fix: %s", e)
+    try:
+        from backend import bm_chats_fix  # noqa
+        log.info("bm_chats_fix loaded")
+    except Exception as e:
+        log.warning("bm_chats_fix: %s", e)
     for name in ("server_full.py", "server_core.py"):
         p = base / name
         if p.exists() and p.stat().st_size > 20000:
