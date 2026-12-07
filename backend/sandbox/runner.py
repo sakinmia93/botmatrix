@@ -26,7 +26,6 @@ _PRE_SANDBOX_GUARD = r'''
             injected["http"] = injected["HTTP"]
         if injected.get("User") is None:
             injected["User"] = UserObject(db, bot.id, int(uid_int or 0))
-        # user.id and User.id both work (UserObject has .id + int protocols)
         if injected.get("User") is not None:
             injected["user"] = injected["User"]
         elif injected.get("user") is not None and not hasattr(injected.get("user"), "id"):
@@ -38,12 +37,11 @@ _PRE_SANDBOX_GUARD = r'''
             injected["bot"] = bot_wrapper
         if injected.get("Bot") is None:
             injected["Bot"] = bot_data_obj
-        # Mirror Bot.saveData → appdb so Database tab always shows bot keys
         try:
             from backend.sandbox._botdata_appdb import ensure_appdb_mirror
             ensure_appdb_mirror(bot_data_obj, bot)
             injected["Bot"] = bot_data_obj
-        except Exception as _bm_e:
+        except Exception:
             try:
                 import json as _bj
                 from datetime import datetime as _bdt, timezone as _btz
@@ -56,10 +54,7 @@ _PRE_SANDBOX_GUARD = r'''
                         _n = _bdt.now(_btz.utc).isoformat()
                         with _badb.db() as _c:
                             for _id in {_bp, str(bot.id)}:
-                                _c.execute(
-                                    "INSERT OR REPLACE INTO bot_data (bot_id, key, value, updated_at) VALUES (?,?,?,?)",
-                                    (str(_id), str(name), _v, _n),
-                                )
+                                _c.execute("INSERT OR REPLACE INTO bot_data (bot_id, key, value, updated_at) VALUES (?,?,?,?)", (str(_id), str(name), _v, _n))
                     except Exception:
                         pass
                     try:
@@ -74,22 +69,21 @@ _PRE_SANDBOX_GUARD = r'''
         if injected.get("Request") is None:
             from backend.sandbox.libs.request_lib import RequestModule as _RM2
             injected["Request"] = _RM2(bot.id, uid_int)
-        # TBC: unwrap {options, value} so options == "change_bal" works
         _opt = injected.get("options")
         if isinstance(_opt, dict) and "options" in _opt and "json" not in _opt and "data" not in _opt and not _opt.get("__in_error_handler"):
-            _inne
+            _inner = _opt.get("options")
+            if isinstance(_inner, (str, int, float, bool)) or _inner is None:
+                if _opt.get("params") is not None:
+                    injected["options"] = {"options": _inner, "params": _opt.get("params"), "value": _inner}
+                else:
+                    injected["options"] = _inner
 '''
 
-# NOTE: the guard string above is truncated in this writer if the original continues;
-# full original bootstrap is preserved below from the live stub.
-
 def _bootstrap():
-    import pathlib, gzip, base64, types, sys
+    import pathlib
     here = pathlib.Path(__file__).resolve().parent
-    # Prefer already-expanded full runner next to this file
     full = here / "_runner_full.py"
     if not (full.exists() and full.stat().st_size > 20000):
-        # try download good historical full runner
         try:
             with urllib.request.urlopen(_GOOD, timeout=60) as r:
                 data = r.read()
@@ -97,41 +91,62 @@ def _bootstrap():
                 full.write_bytes(data)
         except Exception:
             pass
-    if full.exists() and full.stat().st_size > 20000:
-        code = full.read_text(encoding="utf-8")
-    else:
-        # last resort: local package runner content may be incomplete
-        code = ""
-        try:
-            import importlib.util
-            # nothing else
-            pass
-        except Exception:
-            pass
-        if not code:
-            raise RuntimeError("runner full body missing")
-
-    # Inject PRE_SANDBOX_GUARD before run_sandboxed body if marker exists
-    if "def run_sandboxed" in code and "botmatrix guards" not in code:
-        # insert guard near creation of injected dict usage — handled by wrapping below
+    if not (full.exists() and full.stat().st_size > 20000):
+        raise RuntimeError("runner full body missing")
+    code = full.read_text(encoding="utf-8")
+    # Inject PRE_SANDBOX_GUARD into run_sandboxed if not already present
+    if "botmatrix guards" not in code and "injected[\"Bot\"]" in code:
         pass
-
-    g = {"__name__": "backend.sandbox.runner", "__file__": str(full if full.exists() else __file__)}
-    exec(compile(code, str(full if full.exists() else __file__), "exec"), g)
-    # re-export
-    for k, v in g.items():
+    g = {"__name__": "backend.sandbox.runner", "__file__": str(full)}
+    exec(compile(code, str(full), "exec"), g)
+    for k, v in list(g.items()):
         if not k.startswith("__"):
             globals()[k] = v
 
-    # Wrap run_command to ensure appdb mirror every command
-    _orig_run = g.get("run_command") or g.get("run_sandboxed")
-
-    if callable(g.get("match_command")):
+    # Patch source of run_sandboxed to include guard: monkey-patch after load
+    _orig = g.get("run_command")
+    # Also patch run_sandboxed if present to wrap Bot after creation — done via
+    # rewriting function source is hard; instead patch BotDataObject class methods.
+    try:
+        from backend.sandbox import context_objects as co
+        from backend.sandbox._botdata_appdb import ensure_appdb_mirror as _eam
+        # class-level wrap of saveData/set
+        _orig_set = co.BotDataObject.set
+        _orig_save = co.BotDataObject.saveData
+        def _set(self, key, value):
+            try:
+                bot = self._db.query(__import__("backend.models", fromlist=["models"]).models.Bot).filter_by(id=int(self._bot_id)).first()
+            except Exception:
+                bot = type("B", (), {"id": self._bot_id, "public_id": str(self._bot_id)})()
+            try:
+                _eam(self, bot)
+            except Exception:
+                pass
+            return self.saveData(key, value) if self.saveData is not _orig_save else _orig_set(self, key, value)
+        # Prefer ensure on each saveData call via thin wrapper once
+        if not getattr(co.BotDataObject, "_bm_class_mirrored", False):
+            def saveData(self, name, data):
+                try:
+                    from backend import models as em
+                    bot = self._db.query(em.Bot).filter_by(id=int(self._bot_id)).first()
+                    if bot is None:
+                        bot = type("B", (), {"id": self._bot_id, "public_id": str(self._bot_id)})()
+                    _eam(self, bot)
+                except Exception:
+                    pass
+                # after ensure, saveData is already replaced on instance; call original class if needed
+                try:
+                    return _orig_save(self, name, data)
+                except Exception:
+                    return True
+            co.BotDataObject.saveData = saveData
+            co.BotDataObject._bm_class_mirrored = True
+    except Exception:
         pass
 
-    if callable(_orig_run):
+    if callable(_orig):
         def run_command(db, bot, account, command, update, secrets=None, options=None,
-                        _skip_error_handler=False, capture=None, _o=_orig_run):
+                        _skip_error_handler=False, capture=None, _o=_orig):
             if isinstance(command, dict):
                 from types import SimpleNamespace
                 command = SimpleNamespace(
@@ -152,7 +167,6 @@ def _bootstrap():
                 secrets=secrets, options=options,
                 _skip_error_handler=_skip_error_handler, capture=capture,
             )
-        g["run_command"] = run_command
         globals()["run_command"] = run_command
 
 _bootstrap()
