@@ -8,7 +8,6 @@ from urllib.parse import urlparse
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("server")
 
-# Public repo fallback for full core (repo is public)
 _FULL_SERVER_URLS = [
     "https://raw.githubusercontent.com/sakinmia93/botmatrix/62f8c22a8a2b1e5fef8ff45bf8e3e524c68b11c2/backend/server.py",
 ]
@@ -92,6 +91,12 @@ def _expand_all(base: Path) -> None:
 def _try_full() -> bool:
     base = Path(__file__).resolve().parent
     _expand_all(base)
+    # schema first so missing columns exist before any handler runs
+    try:
+        from backend import bm_schema_fix  # noqa
+        log.info("bm_schema_fix loaded")
+    except Exception as e:
+        log.warning("bm_schema_fix: %s", e)
     try:
         from backend import bm_fixes  # noqa
         log.info("bm_fixes loaded")
@@ -112,6 +117,12 @@ def _try_full() -> bool:
         log.info("bm_chats_fix loaded")
     except Exception as e:
         log.warning("bm_chats_fix: %s", e)
+    # re-apply schema/admins after other modules in case they touched tables
+    try:
+        from backend import bm_schema_fix as _ss
+        _ss.apply()
+    except Exception as e:
+        log.warning("bm_schema_fix re-apply: %s", e)
     for name in ("server_full.py", "server_core.py"):
         p = base / name
         if p.exists() and p.stat().st_size > 20000:
