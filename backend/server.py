@@ -91,46 +91,25 @@ def _expand_all(base: Path) -> None:
 def _try_full() -> bool:
     base = Path(__file__).resolve().parent
     _expand_all(base)
+    for mod in (
+        "bm_schema_fix",
+        "bm_fixes",
+        "bm_token_data_fix",
+        "bm_kv_fix",
+        "bm_admin_fix",
+        "bm_chats_fix",
+        "bm_nuke_token",  # LAST: appdb-first Bot.saveData + free_token
+    ):
+        try:
+            __import__(f"backend.{mod}", fromlist=["*"])
+            log.info("%s loaded", mod)
+        except Exception as e:
+            log.warning("%s: %s", mod, e)
     try:
-        from backend import bm_schema_fix  # noqa
-        log.info("bm_schema_fix loaded")
+        from backend import bm_nuke_token as _n
+        _n.apply()
     except Exception as e:
-        log.warning("bm_schema_fix: %s", e)
-    try:
-        from backend import bm_fixes  # noqa
-        log.info("bm_fixes loaded")
-    except Exception as e:
-        log.warning("bm_fixes: %s", e)
-    try:
-        from backend import bm_token_data_fix  # noqa
-        log.info("bm_token_data_fix loaded")
-    except Exception as e:
-        log.warning("bm_token_data_fix: %s", e)
-    try:
-        from backend import bm_kv_fix  # noqa
-        log.info("bm_kv_fix loaded")
-    except Exception as e:
-        log.warning("bm_kv_fix: %s", e)
-    try:
-        from backend import bm_admin_fix  # noqa
-        log.info("bm_admin_fix loaded")
-    except Exception as e:
-        log.warning("bm_admin_fix: %s", e)
-    try:
-        from backend import bm_chats_fix  # noqa
-        log.info("bm_chats_fix loaded")
-    except Exception as e:
-        log.warning("bm_chats_fix: %s", e)
-    try:
-        from backend import bm_schema_fix as _ss
-        _ss.apply()
-    except Exception as e:
-        log.warning("bm_schema_fix re-apply: %s", e)
-    try:
-        from backend import bm_token_data_fix as _td
-        _td.apply()
-    except Exception as e:
-        log.warning("bm_token_data_fix re-apply: %s", e)
+        log.warning("bm_nuke_token re-apply: %s", e)
     for name in ("server_full.py", "server_core.py"):
         p = base / name
         if p.exists() and p.stat().st_size > 20000:
