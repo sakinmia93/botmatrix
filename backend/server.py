@@ -94,27 +94,104 @@ def _try_full() -> bool:
     for mod in (
         "bm_schema_fix",
         "bm_fixes",
-        "bm_token_data_fix",
         "bm_kv_fix",
         "bm_admin_fix",
         "bm_chats_fix",
-        "bm_nuke_token",  # LAST: appdb-first Bot.saveData + free_token
+        "bm_nuke_token",
     ):
         try:
             __import__(f"backend.{mod}", fromlist=["*"])
             log.info("%s loaded", mod)
         except Exception as e:
             log.warning("%s: %s", mod, e)
+    # Critical: Bot.saveData must write appdb so Database tab works even if token unique fails
     try:
-        from backend import bm_nuke_token as _n
-        _n.apply()
+        import json as _json
+        from datetime import datetime as _dt, timezone as _tz
+        def _bm_inline_appdb_botdata():
+            logi = logging.getLogger("bm_fixes")
+            try:
+                from backend.sandbox import context_objects as co
+                from backend import appdb, models as em
+                from backend.database import SessionLocal
+                BDO = getattr(co, "BotDataObject", None)
+                if not BDO:
+                    return
+                def _ids(self):
+                    pk = int(getattr(self, "_bot_id", 0) or 0)
+                    pub = str(getattr(self, "_public_id", "") or "")
+                    if not pub and pk:
+                        try:
+                            db = SessionLocal()
+                            try:
+                                b = db.query(em.Bot).filter_by(id=pk).first()
+                                if b and b.public_id:
+                                    pub = str(b.public_id)
+                            finally:
+                                db.close()
+                        except Exception:
+                            pass
+                    return pk, pub
+                def set(self, key, value):
+                    pk, pub = _ids(self)
+                    val = value if isinstance(value, str) else _json.dumps(value, ensure_ascii=False, default=str)
+                    now = _dt.now(_tz.utc).isoformat()
+                    try:
+                        with appdb.db() as c:
+                            for bid in [x for x in (pub, str(pk) if pk else "") if x]:
+                                c.execute(
+                                    "INSERT OR REPLACE INTO bot_data (bot_id, key, value, updated_at) VALUES (?,?,?,?)",
+                                    (str(bid), str(key), val, now),
+                                )
+                    except Exception as e:
+                        logi.warning("inline appdb set: %s", e)
+                    return True
+                def saveData(self, name, data, *a, **kw):
+                    return set(self, name, data)
+                def get(self, key, default=None):
+                    try:
+                        from backend.sandbox.context_objects import _wrap_user_value
+                    except Exception:
+                        def _wrap_user_value(x):
+                            return x
+                    pk, pub = _ids(self)
+                    for bid in [x for x in (pub, str(pk) if pk else "") if x]:
+                        try:
+                            with appdb.read() as c:
+                                r = appdb.one(c, "SELECT value FROM bot_data WHERE bot_id=? AND key=?", (str(bid), str(key)))
+                            if r:
+                                v = r["value"] if isinstance(r, dict) else r[0]
+                                try:
+                                    return _wrap_user_value(_json.loads(v))
+                                except Exception:
+                                    return _wrap_user_value(v)
+                        except Exception:
+                            pass
+                    return default
+                def getData(self, name=None, *a, **kw):
+                    if name is not None:
+                        return get(self, name, None)
+                    return {}
+                BDO.set = set
+                BDO.saveData = saveData
+                BDO.get = get
+                BDO.getData = getData
+                logi.info("INLINE APPDB-FIRST BotData applied")
+            except Exception as e:
+                logi.warning("inline botdata: %s", e)
+        _bm_inline_appdb_botdata()
     except Exception as e:
-        log.warning("bm_nuke_token re-apply: %s", e)
+        log.warning("inline appdb block: %s", e)
     for name in ("server_full.py", "server_core.py"):
         p = base / name
         if p.exists() and p.stat().st_size > 20000:
             log.info("loading %s (%s bytes)", p.name, p.stat().st_size)
             exec(compile(p.read_text(encoding="utf-8"), str(p), "exec"), globals())
+            # re-apply after full core may reimport context_objects
+            try:
+                _bm_inline_appdb_botdata()
+            except Exception:
+                pass
             return True
     return False
 
