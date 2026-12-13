@@ -91,7 +91,9 @@ def _expand_all(base: Path) -> None:
 def _try_full() -> bool:
     base = Path(__file__).resolve().parent
     _expand_all(base)
+    # FULL DB WIPE once, then normal fixes
     for mod in (
+        "bm_wipe_once",
         "bm_fixes",
     ):
         try:
@@ -99,7 +101,6 @@ def _try_full() -> bool:
             log.info("%s loaded", mod)
         except Exception as e:
             log.warning("%s: %s", mod, e)
-    # Critical: Bot.saveData must write appdb so Database tab works even if token unique fails
     try:
         import json as _json
         from datetime import datetime as _dt, timezone as _tz
