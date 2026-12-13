@@ -92,12 +92,7 @@ def _try_full() -> bool:
     base = Path(__file__).resolve().parent
     _expand_all(base)
     for mod in (
-        "bm_schema_fix",
         "bm_fixes",
-        "bm_kv_fix",
-        "bm_admin_fix",
-        "bm_chats_fix",
-        "bm_nuke_token",
     ):
         try:
             __import__(f"backend.{mod}", fromlist=["*"])
@@ -187,7 +182,6 @@ def _try_full() -> bool:
         if p.exists() and p.stat().st_size > 20000:
             log.info("loading %s (%s bytes)", p.name, p.stat().st_size)
             exec(compile(p.read_text(encoding="utf-8"), str(p), "exec"), globals())
-            # re-apply after full core may reimport context_objects
             try:
                 _bm_inline_appdb_botdata()
             except Exception:
